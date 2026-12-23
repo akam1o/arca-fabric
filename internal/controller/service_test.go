@@ -217,6 +217,46 @@ func TestSecurityGroupsRouteTablesAndRoutingDesired(t *testing.T) {
 	}
 }
 
+func TestGatewayTransitAndDefaultRoute(t *testing.T) {
+	st := model.NewState()
+	_, _ = CreateNode(st, "n1", "10.255.0.1", 30)
+	_, _ = CreateNode(st, "n2", "10.255.0.2", 30)
+	_, _ = CreateTenant(st, "t1", "")
+	_, _ = CreateVPC(st, "v1", "t1", "", "10.40.0.0/16")
+	_, _ = CreateSubnet(st, "s1", "v1", "", "10.40.1.0/24")
+	_, _ = CreateSubnet(st, "transit", "v1", "", "10.40.255.0/29")
+	if _, err := CreateGateway(st, "gw", "v1", "transit", "10.40.255.2"); err != nil {
+		t.Fatal(err)
+	}
+	// The router IP is reserved from IPAM.
+	if _, err := CreatePort(st, PortRequest{ID: "bad", Subnet: "transit", IP: "10.40.255.2", Binding: model.Binding{Type: "netns", Node: "n1"}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected router IP reservation error, got %v", err)
+	}
+	if _, err := CreatePort(st, PortRequest{ID: "p1", Subnet: "s1", Binding: model.Binding{Type: "netns", Node: "n1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreatePort(st, PortRequest{ID: "pt", Subnet: "transit", IP: "10.40.255.3", Binding: model.Binding{Type: "kvm", Node: "n1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateGateway(st, "gw2", "v1", "transit", "10.40.255.4"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected one gateway per VPC, got %v", err)
+	}
+	d, err := BuildNodeDesired(st, "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.VPCs) != 1 || d.VPCs[0].DefaultGateway != "10.40.255.2" || d.VPCs[0].DefaultGatewayInterface == "" {
+		t.Fatalf("unexpected gateway desired: %+v", d.VPCs)
+	}
+	if err := DeleteGateway(st, "gw"); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = BuildNodeDesired(st, "n1")
+	if d.VPCs[0].DefaultGateway != "" {
+		t.Fatalf("gateway still present after delete: %+v", d.VPCs[0])
+	}
+}
+
 func TestStorePersistenceAndFailedUpdate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	s, err := OpenStore(path)

@@ -234,6 +234,11 @@ func DeleteVPC(st *model.State, id string) error {
 			return fmt.Errorf("%w: vpc %q still has security group %q", ErrConflict, id, sg.ID)
 		}
 	}
+	for _, gw := range st.Gateways {
+		if gw.VPCID == id {
+			return fmt.Errorf("%w: vpc %q still has gateway %q", ErrConflict, id, gw.ID)
+		}
+	}
 	for rtID, rt := range st.RouteTables {
 		if rt.VPCID == id {
 			delete(st.RouteTables, rtID)
@@ -252,7 +257,79 @@ func DeleteSubnet(st *model.State, id string) error {
 			return fmt.Errorf("%w: subnet %q still has port %q", ErrConflict, id, p.ID)
 		}
 	}
+	for _, gw := range st.Gateways {
+		if gw.TransitSubnetID == id {
+			return fmt.Errorf("%w: subnet %q is the transit subnet of gateway %q", ErrConflict, id, gw.ID)
+		}
+	}
 	delete(st.Subnets, id)
+	return nil
+}
+
+func CreateGateway(st *model.State, id, vpcID, transitSubnetID, routerIP string) (*model.Gateway, error) {
+	if err := validateName("gateway", id); err != nil {
+		return nil, err
+	}
+	if _, ok := st.Gateways[id]; ok {
+		return nil, fmt.Errorf("%w: gateway %q already exists", ErrConflict, id)
+	}
+	vpc, ok := st.VPCs[vpcID]
+	if !ok {
+		return nil, fmt.Errorf("%w: vpc %q", ErrNotFound, vpcID)
+	}
+	subnet, ok := st.Subnets[transitSubnetID]
+	if !ok {
+		return nil, fmt.Errorf("%w: subnet %q", ErrNotFound, transitSubnetID)
+	}
+	if subnet.VPCID != vpcID {
+		return nil, fmt.Errorf("%w: subnet %q is not in vpc %q", ErrInvalid, transitSubnetID, vpcID)
+	}
+	for _, existing := range st.Gateways {
+		if existing.VPCID == vpcID {
+			return nil, fmt.Errorf("%w: vpc %q already has gateway %q", ErrConflict, vpcID, existing.ID)
+		}
+	}
+	prefix, _ := netip.ParsePrefix(subnet.CIDR)
+	ip, err := netip.ParseAddr(routerIP)
+	if err != nil || !ip.Is4() {
+		return nil, fmt.Errorf("%w: invalid router IP %q", ErrInvalid, routerIP)
+	}
+	if !prefix.Contains(ip) {
+		return nil, fmt.Errorf("%w: router IP %s is outside transit subnet %s", ErrInvalid, ip, subnet.CIDR)
+	}
+	if ip == prefix.Addr() || ip == lastAddr(prefix) || ip == gatewayFor(prefix) {
+		return nil, fmt.Errorf("%w: router IP %s is reserved", ErrInvalid, ip)
+	}
+	for _, p := range st.Ports {
+		if p.SubnetID == transitSubnetID && p.IP == ip.String() {
+			return nil, fmt.Errorf("%w: router IP %s is used by port %q", ErrConflict, ip, p.ID)
+		}
+	}
+	gw := &model.Gateway{
+		ID:              id,
+		VPCID:           vpc.ID,
+		TransitSubnetID: transitSubnetID,
+		RouterIP:        ip.String(),
+		CreatedAt:       time.Now().UTC(),
+	}
+	st.Gateways[id] = gw
+	return gw, nil
+}
+
+func DeleteGateway(st *model.State, id string) error {
+	if _, ok := st.Gateways[id]; !ok {
+		return fmt.Errorf("%w: gateway %q", ErrNotFound, id)
+	}
+	delete(st.Gateways, id)
+	return nil
+}
+
+func subnetGateway(st *model.State, subnetID string) *model.Gateway {
+	for _, gw := range st.Gateways {
+		if gw.TransitSubnetID == subnetID {
+			return gw
+		}
+	}
 	return nil
 }
 
@@ -571,7 +648,15 @@ func chooseIP(st *model.State, subnet *model.Subnet, prefix netip.Prefix, reques
 		used[a] = p.ID
 	}
 	reserved := func(a netip.Addr) bool {
-		return a == prefix.Addr() || a == lastAddr(prefix) || a == gatewayFor(prefix)
+		if a == prefix.Addr() || a == lastAddr(prefix) || a == gatewayFor(prefix) {
+			return true
+		}
+		for _, gw := range st.Gateways {
+			if gw.TransitSubnetID == subnet.ID && gw.RouterIP == a.String() {
+				return true
+			}
+		}
+		return false
 	}
 	if requested != "" {
 		a, err := netip.ParseAddr(requested)
@@ -706,7 +791,17 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 		if !localVPCs[v.ID] {
 			continue
 		}
-		vpcs = append(vpcs, model.VPCDesired{ID: v.ID, VRFID: v.VRFID})
+		vd := model.VPCDesired{ID: v.ID, VRFID: v.VRFID}
+		for _, gw := range st.Gateways {
+			if gw.VPCID == v.ID {
+				vd.DefaultGateway = gw.RouterIP
+				if sn := st.Subnets[gw.TransitSubnetID]; sn != nil {
+					vd.DefaultGatewayInterface = fmt.Sprintf("loop%d", sn.VNI)
+				}
+				break
+			}
+		}
+		vpcs = append(vpcs, vd)
 	}
 	sort.Slice(vpcs, func(i, j int) bool { return vpcs[i].ID < vpcs[j].ID })
 
@@ -776,7 +871,7 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 
 	subnets := make([]model.SubnetDesired, 0)
 	for _, s := range st.Subnets {
-		if !localVPCs[s.VPCID] || len(nodesBySubnet[s.ID]) == 0 {
+		if !localVPCs[s.VPCID] || (len(nodesBySubnet[s.ID]) == 0 && subnetGateway(st, s.ID) == nil) {
 			continue
 		}
 		vpc := st.VPCs[s.VPCID]

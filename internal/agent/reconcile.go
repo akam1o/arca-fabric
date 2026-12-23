@@ -202,6 +202,12 @@ func (a *Agent) IsApplied(ctx context.Context, d *model.NodeDesired) (bool, erro
 			if !haveTable[strconv.Itoa(v.VRFID)] {
 				return false, nil
 			}
+			if v.DefaultGateway != "" {
+				fib, err := a.vpp(ctx, "show", "ip", "fib", "table", strconv.Itoa(v.VRFID), "0.0.0.0/0")
+				if err != nil || !strings.Contains(fib, v.DefaultGateway) || (v.DefaultGatewayInterface != "" && !strings.Contains(fib, v.DefaultGatewayInterface)) {
+					return false, nil
+				}
+			}
 		}
 	}
 	return true, nil
@@ -287,6 +293,20 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 			return err
 		}
 		if _, err := a.vpp(ctx, "set", "interface", "state", name, "up"); err != nil {
+			return err
+		}
+	}
+
+	for _, v := range d.VPCs {
+		if v.DefaultGateway == "" {
+			continue
+		}
+		vrf := strconv.Itoa(v.VRFID)
+		args := []string{"ip", "route", "add", "0.0.0.0/0", "table", vrf, "via", v.DefaultGateway}
+		if v.DefaultGatewayInterface != "" {
+			args = append(args, v.DefaultGatewayInterface)
+		}
+		if _, err := a.vpp(ctx, args...); err != nil {
 			return err
 		}
 	}

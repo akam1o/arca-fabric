@@ -4,7 +4,7 @@
 
 **目標：セルフホスト環境で、KVM の VM と Kubernetes の Pod を同じ VPC に接続し、共通の経路・アクセス制御・運用 API で管理できるようにする。**
 
-**進捗：** v0.1.0 をタグ付け済み。v0.2 のラボ範囲（分散ルーティング、ステートフル Security Group、local／blackhole Route Table）を実装し、Debian 13 の 2 ノード、VPP 26.10 で検証済みです。[docs/lab.ja.md](docs/lab.ja.md) を参照してください。
+**進捗：** v0.1.0、v0.2.0、v0.3.0 をタグ付け済み。v0.3 のラボ範囲（Multus CNI、QEMU vhost-user）を実装・検証済みです。さらに v0.5 の初期スライスとして、`arca-router` 1.7.0 を NAT44 外部ゲートウェイに使う統合も実装・検証済みです。[docs/lab.ja.md](docs/lab.ja.md) を参照してください。
 
 AWS VPC のリソースモデルを参考にする。初期対象は単一サイト、IPv4、管理者が用意した IP アンダーレイ。AWS API 互換、マルチリージョン、物理ネットワークの自動構築は v1.0 の範囲外とする。以下は開発順の提案で、各バージョンの公開は実機試験の合格を条件とする。
 

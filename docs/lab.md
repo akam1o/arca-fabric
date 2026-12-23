@@ -146,6 +146,45 @@ VPP state after phase 2: each node has VRF tables `1000` and `1001`, per-subnet 
 - `fabric-cni` waits for the controller's applied revision rather than running `ip` inside the Multus container, because the hardened Multus image has no iproute2.
 - `arca-router` is still not part of the dataplane in v0.3; external gateway/NAT integration remains the v0.5 milestone.
 
+## arca-router external gateway (early v0.5 slice)
+
+### Topology
+
+```text
+Fabric VPC vc (10.40.0.0/16), VRF 1009
+  Pod fabric-pod-2 net1 10.40.1.5/24 (node2)
+  KVM VM vm-vhost      10.40.1.50/24 (node1, vhost-user)
+  transit subnet       10.40.255.0/29, VNI 10034
+    Fabric gateway     10.40.255.1/29 (BVI loop10034 on node1/node2)
+    p-transit (kvm)    10.40.255.3   host TAP bridged via br-fabric-ext
+    arca-router inside 10.40.255.2/29
+
+arca-router VM (192.168.1.39, arca-router 1.7.0, VPP 26.10, FRR 10.3)
+  ge-0/0/0 = inside  10.40.255.2/29  (vmbr111 -> node1 net2 -> br-fabric-ext)
+  ge-0/0/1 = outside 10.99.0.2/24    (vmbr112, outside peer 10.99.0.1)
+  static route 10.40.0.0/16 via 10.40.255.1
+  static default via 10.99.0.1
+  NAT44 inside ge-0/0/0, outside ge-0/0/1, pool 10.99.0.100
+```
+
+The router VM's default route on its management NIC (`eth0`) was removed for the lab so that the VPP/LCP default route through the outside interface is the active one. `arca-routerd` runs with the required VPP startup plugins (`linux_cp`, `linux_nl`, and LCP sync).
+
+### Results
+
+| Check | Result |
+|---|---|
+| `fabric-pod-2` ping `10.40.1.50` (KVM vhost-user VM) | 2/2 replies |
+| `fabric-pod-2` ping `10.99.0.1` (outside peer) | 2/2 replies |
+| `arca show nat44 sessions` | ICMP session `10.40.1.5 -> 10.99.0.100 -> 10.99.0.1` |
+| Fabric VRF default route | `0.0.0.0/0 table 1009 via 10.40.255.2 loop10034` resolved |
+| `p-transit` host TAP + `br-fabric-ext` + `vmbr111` + router `ens19` | L2 handoff between Fabric VXLAN transit VNI and router inside port |
+
+### Notes
+
+- The Fabric controller owns the gateway object, transit IP reservation, and VPC VRF default route. The `arca-router` configuration and Linux bridge handoff are still applied manually in this lab.
+- The Fabric agent uses the transit subnet's gateway loopback as the explicit next-hop interface for the default route (`via <router-ip> loop<VNI>`), which avoids an unresolved recursive default-route path in VPP.
+- This uses `arca-router` for routing and NAT44. Replacing static VXLAN with FRR/BGP EVPN and using `arca-router` as an EVPN speaker remains the v0.4 milestone.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

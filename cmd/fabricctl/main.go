@@ -79,7 +79,7 @@ func main() {
 	token := fs.String("token", os.Getenv("FABRIC_TOKEN"), "bearer token")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: fabricctl [--server URL] [--token TOKEN] <resource> <action> [flags]")
-		fmt.Fprintln(os.Stderr, "resources: node, tenant, vpc, subnet, port, state")
+		fmt.Fprintln(os.Stderr, "resources: node, tenant, vpc, subnet, port, security-group, route-table, gateway, state")
 	}
 	_ = fs.Parse(os.Args[1:])
 	args := fs.Args()
@@ -125,8 +125,39 @@ func run(c *client, resource, action string, args []string) error {
 		return runSecurityGroup(c, action, args)
 	case "route-table", "rt":
 		return runRouteTable(c, action, args)
+	case "gateway":
+		return runGateway(c, action, args)
 	default:
 		return fmt.Errorf("unknown resource %q", resource)
+	}
+}
+
+func runGateway(c *client, action string, args []string) error {
+	switch action {
+	case "list":
+		return c.print(http.MethodGet, "/v1/gateways", nil)
+	case "delete":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl gateway delete <id>")
+		}
+		return c.print(http.MethodDelete, "/v1/gateways/"+args[0], nil)
+	case "create":
+		fs := flag.NewFlagSet("gateway create", flag.ContinueOnError)
+		vpc := fs.String("vpc", "", "VPC id")
+		subnet := fs.String("transit-subnet", "", "transit subnet id")
+		routerIP := fs.String("router-ip", "", "arca-router inside interface IP")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 || *vpc == "" || *subnet == "" || *routerIP == "" {
+			return fmt.Errorf("usage: fabricctl gateway create <id> --vpc <vpc> --transit-subnet <subnet> --router-ip <ip>")
+		}
+		return c.print(http.MethodPost, "/v1/gateways", map[string]any{
+			"id": pos[0], "vpc_id": *vpc, "transit_subnet_id": *subnet, "router_ip": *routerIP,
+		})
+	default:
+		return fmt.Errorf("unknown gateway action %q", action)
 	}
 }
 

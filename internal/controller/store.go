@@ -58,6 +58,9 @@ func OpenStore(path string) (*Store, error) {
 	if st.RouteTables == nil {
 		st.RouteTables = map[string]*model.RouteTable{}
 	}
+	if st.Gateways == nil {
+		st.Gateways = map[string]*model.Gateway{}
+	}
 	if st.NextVNI < model.FirstVNI {
 		st.NextVNI = model.FirstVNI
 	}
@@ -222,6 +225,9 @@ func cloneState(st *model.State) (*model.State, error) {
 	}
 	if out.RouteTables == nil {
 		out.RouteTables = map[string]*model.RouteTable{}
+	}
+	if out.Gateways == nil {
+		out.Gateways = map[string]*model.Gateway{}
 	}
 	return &out, nil
 }

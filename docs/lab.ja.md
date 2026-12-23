@@ -146,6 +146,45 @@ Phase 2 後の VPP には、各ノードに VRF テーブル `1000`／`1001`、S
 - hardened Multus イメージには iproute2 がないため、`fabric-cni` はコンテナ内で `ip` を実行せず、コントローラの適用リビジョンを待って完了を判定します。
 - `arca-router` は v0.3 のデータプレーンでも未使用です。外部ゲートウェイ／NAT との統合は v0.5 のマイルストーンです。
 
+## arca-router 外部ゲートウェイ（v0.5 初期スライス）
+
+### トポロジ
+
+```text
+Fabric VPC vc (10.40.0.0/16), VRF 1009
+  Pod fabric-pod-2 net1 10.40.1.5/24（node2）
+  KVM VM vm-vhost      10.40.1.50/24（node1、vhost-user）
+  トランジット Subnet 10.40.255.0/29、VNI 10034
+    Fabric ゲートウェイ 10.40.255.1/29（node1/node2 の BVI loop10034）
+    p-transit（kvm）    10.40.255.3  ホスト TAP を br-fabric-ext 経由でブリッジ
+    arca-router 内側    10.40.255.2/29
+
+arca-router VM（192.168.1.39、arca-router 1.7.0、VPP 26.10、FRR 10.3）
+  ge-0/0/0 = 内側 10.40.255.2/29（vmbr111 -> node1 net2 -> br-fabric-ext）
+  ge-0/0/1 = 外側 10.99.0.2/24（vmbr112、外側ピア 10.99.0.1）
+  静的ルート 10.40.0.0/16 via 10.40.255.1
+  静的デフォルト via 10.99.0.1
+  NAT44 inside ge-0/0/0、outside ge-0/0/1、プール 10.99.0.100
+```
+
+ラボでは、VPP/LCP の外側インターフェース経由のデフォルトルートを有効にするため、ルータ VM の管理 NIC（`eth0`）のデフォルトルートを削除しました。`arca-routerd` は必要な VPP 起動プラグイン（`linux_cp`、`linux_nl`、LCP 同期）付きで実行しています。
+
+### 結果
+
+| 確認項目 | 結果 |
+|---|---|
+| `fabric-pod-2` から `10.40.1.50`（KVM vhost-user VM）へ ping | 2/2 応答 |
+| `fabric-pod-2` から `10.99.0.1`（外側ピア）へ ping | 2/2 応答 |
+| `arca show nat44 sessions` | ICMP セッション `10.40.1.5 -> 10.99.0.100 -> 10.99.0.1` |
+| Fabric VRF デフォルトルート | `0.0.0.0/0 table 1009 via 10.40.255.2 loop10034` 解決済み |
+| `p-transit` ホスト TAP + `br-fabric-ext` + `vmbr111` + ルータ `ens19` | Fabric VXLAN トランジット VNI とルータ内側ポートの L2 ハンドオフ |
+
+### 補足
+
+- Fabric コントローラが Gateway オブジェクト、トランジット IP の予約、VPC VRF のデフォルトルートを管理します。`arca-router` の設定と Linux ブリッジのハンドオフは、このラボではまだ手動です。
+- Fabric エージェントはデフォルトルートの次ホップにトランジット Subnet のゲートウェイループバックを明示（`via <router-ip> loop<VNI>`）します。これにより VPP の未解決な再帰デフォルトルート経路を避けています。
+- ここでは `arca-router` をルーティングと NAT44 に使用しています。静的 VXLAN を FRR/BGP EVPN に置き換え、`arca-router` を EVPN スピーカとして使うのは v0.4 のマイルストーンです。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

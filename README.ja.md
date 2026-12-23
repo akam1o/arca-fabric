@@ -6,9 +6,12 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 全体計画は [ROADMAP.ja.md](ROADMAP.ja.md) を参照してください。
 
-## 現在の状態: v0.3 ラボ
+## 現在の状態: v0.3 リリース済み、arca-router 外部ゲートウェイを実装中
 
-ロードマップの最初の 3 マイルストーンを実装しています。
+`v0.3.0` をタグ付け済みです。ロードマップの最初の 3 マイルストーンに加え、`arca-router` を使った外部ゲートウェイの初期スライスを実装しています。
+
+- VPC のトランジット Subnet を `arca-router` の内側インターフェースへ接続する `Gateway` リソース。エージェントが VPC VRF にルータ経由のデフォルトルートを設定します。
+- `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
 - ノードごとの目標状態を FD.io VPP に反映するエージェント
@@ -175,6 +178,33 @@ sudo install -m 0755 bin/fabric-cni /var/lib/rancher/k3s/data/cni/fabric-cni
 
 Kubernetes なしでも `scripts/e2e-cni.sh` で CNI プラグインを直接検証できます。
 
+## arca-router による外部ゲートウェイ
+
+VPC はトランジット Subnet を介して外部の `arca-router` に接続できます。
+
+```bash
+F="fabricctl --server http://127.0.0.1:8080"
+$F subnet create transit --vpc vpc-a --cidr 10.40.255.0/29
+$F port create p-transit --subnet transit --ip 10.40.255.3 --node node1 --type kvm
+$F gateway create gw1 --vpc vpc-a --transit-subnet transit --router-ip 10.40.255.2
+```
+
+ルータの内側インターフェースは `10.40.255.2/29`、Fabric のゲートウェイ BVI は `10.40.255.1/29` を使用します。Fabric エージェントは VPC VRF に `0.0.0.0/0 table <vpc-vrf> via 10.40.255.2 loop<VNI>` を設定します。`p-transit` のホスト TAP はルータ向け NIC にブリッジします（ラボでは `br-fabric-ext` 経由）。
+
+`arca-router` 側では内側／外側インターフェース、VPC CIDR への静的ルート、NAT44 を設定します。
+
+```text
+set interfaces ge-0/0/0 unit 0 family inet address 10.40.255.2/29
+set interfaces ge-0/0/1 unit 0 family inet address 10.99.0.2/24
+set routing-options static route 0.0.0.0/0 next-hop 10.99.0.1
+set routing-options static route 10.40.0.0/16 next-hop 10.40.255.1
+set forwarding-options nat44 inside-interface ge-0/0/0
+set forwarding-options nat44 outside-interface ge-0/0/1
+set forwarding-options nat44 pool-address 10.99.0.100
+```
+
+検証したラボ構成と結果は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
+
 ## API
 
 トークンを設定した場合、`/healthz` 以外のエンドポイントは `Authorization: Bearer <token>` が必要です。
@@ -192,6 +222,7 @@ Kubernetes なしでも `scripts/e2e-cni.sh` で CNI プラグインを直接検
 | GET | `/v1/nodes/{node}`, `/v1/subnets/{id}`, `/v1/ports/{id}` | CNI プラグインが使う単一リソース取得 |
 | POST/GET, PUT, DELETE | `/v1/security-groups`, `/v1/security-groups/{id}` | ステートフル Security Group |
 | POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Subnet ごとの local／blackhole Route Table |
+| POST/GET, DELETE | `/v1/gateways`, `/v1/gateways/{id}` | 外部 arca-router への VPC 接続 |
 | GET | `/v1/state` | コントローラの全状態 |
 
 ## E2E ラボ検証
@@ -204,8 +235,9 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 
 ## 既知の制限（v0.3）
 
-- IPv4 のみ。外部ゲートウェイ、Floating IP、VPC Peering は未実装です。
-- Subnet ごとの静的な VXLAN フルメッシュです。FRR／BGP EVPN は未導入で、Fabric のデータプレーンはまだ `arca-router` を使用しません。
+- IPv4 のみ。Floating IP、VPC Peering は未実装です。
+- 外部ゲートウェイは初期スライスです。Fabric コントローラは VPC のデフォルトルート設定とルータ用トランジット IP の予約を行いますが、`arca-router` の設定と L2 ハンドオフ用ブリッジはラボでは手動です。
+- Subnet ごとの静的な VXLAN フルメッシュです。FRR／BGP EVPN は未導入で、`arca-router` は外部ゲートウェイとして使用していますが、まだ EVPN ルートサーバとしては使っていません。
 - CNI は Multus 経由のセカンダリネットワークです。Pod のクラスタ通信には別途プライマリ CNI が必要です。
 - プラグインが Fabric ノード名を設定から受け取るため、NetworkAttachmentDefinition はノードごと（`fabric-node1`／`fabric-node2`）に分かれています。ラボではノードに応じた NAD の選択は手動です。
 - QEMU 接続は共有ゲストメモリを使う `vhost`（vhost-user）です。旧 `kvm`／TAP バインディングは QEMU に直接接続できません。

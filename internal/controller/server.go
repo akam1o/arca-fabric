@@ -62,6 +62,10 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("PUT /v1/route-tables/{id}", s.handleUpdateRouteTable)
 	s.Mux.HandleFunc("DELETE /v1/route-tables/{id}", s.handleDeleteRouteTable)
 
+	s.Mux.HandleFunc("POST /v1/gateways", s.handleCreateGateway)
+	s.Mux.HandleFunc("GET /v1/gateways", s.handleListGateways)
+	s.Mux.HandleFunc("DELETE /v1/gateways/{id}", s.handleDeleteGateway)
+
 	s.Mux.HandleFunc("GET /v1/state", s.handleState)
 }
 
@@ -524,6 +528,55 @@ func (s *Server) handleUpdateRouteTable(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleDeleteRouteTable(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.Store.Update(func(st *model.State) error { return DeleteRouteTable(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type gatewayReq struct {
+	ID              string `json:"id"`
+	VPCID           string `json:"vpc_id"`
+	TransitSubnetID string `json:"transit_subnet_id"`
+	RouterIP        string `json:"router_ip"`
+}
+
+func (s *Server) handleCreateGateway(w http.ResponseWriter, r *http.Request) {
+	var req gatewayReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.Gateway
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreateGateway(st, req.ID, req.VPCID, req.TransitSubnetID, req.RouterIP)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListGateways(w http.ResponseWriter, r *http.Request) {
+	var out []*model.Gateway
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.Gateway, 0, len(st.Gateways))
+		for _, gw := range st.Gateways {
+			out = append(out, gw)
+		}
+		return nil
+	})
+	sortBy(out, func(a, b *model.Gateway) bool { return a.ID < b.ID })
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteGateway(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeleteGateway(st, id) })
 	if err != nil {
 		writeServiceError(w, err)
 		return

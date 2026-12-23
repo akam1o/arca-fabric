@@ -259,9 +259,9 @@ func (s *Server) handleNeutronPorts(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var req struct {
 			Port struct {
-				ID        string    `json:"id"`
-				Name      string    `json:"name"`
-				NetworkID string    `json:"network_id"`
+				ID        string         `json:"id"`
+				Name      string         `json:"name"`
+				NetworkID string         `json:"network_id"`
 				MAC       string         `json:"mac_address"`
 				FixedIPs  []fixedIP      `json:"fixed_ips"`
 				HostID    string         `json:"binding:host_id"`

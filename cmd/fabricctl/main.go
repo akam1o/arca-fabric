@@ -620,6 +620,9 @@ func runPort(c *client, action string, args []string) error {
 		typ := fs.String("type", "netns", "binding type: netns, kvm, or vhost")
 		netns := fs.String("netns", "", "network namespace name for type=netns")
 		bridge := fs.String("bridge", "", "Linux bridge to attach a kvm host TAP to")
+		hostIP := fs.String("host-ip", "", "CIDR address to assign to a kvm host TAP")
+		var hostRoutes stringList
+		fs.Var(&hostRoutes, "host-route", "host route cidr=gateway for a kvm host TAP (repeatable)")
 		name := fs.String("name", "", "display name")
 		sgs := fs.String("sg", "", "comma-separated security group ids")
 		pos, err := parseFlexible(fs, args)
@@ -635,6 +638,12 @@ func runPort(c *client, action string, args []string) error {
 		}
 		if *bridge != "" {
 			binding["bridge"] = *bridge
+		}
+		if *hostIP != "" {
+			binding["host_ip"] = *hostIP
+		}
+		if len(hostRoutes) > 0 {
+			binding["host_routes"] = []string(hostRoutes)
 		}
 		var sgIDs []string
 		if strings.TrimSpace(*sgs) != "" {

@@ -105,11 +105,13 @@ type Binding struct {
 	// Type is "netns" for a tenant network namespace (lab endpoint or a CNI
 	// pod namespace), "kvm" for a host TAP, or "vhost" for a QEMU vhost-user
 	// interface connected to a VPP socket.
-	Type   string `json:"type"`
-	Node   string `json:"node"`
-	NetNS  string `json:"netns,omitempty"`
-	IfName string `json:"ifname,omitempty"`
-	Bridge string `json:"bridge,omitempty"`
+	Type       string   `json:"type"`
+	Node       string   `json:"node"`
+	NetNS      string   `json:"netns,omitempty"`
+	IfName     string   `json:"ifname,omitempty"`
+	Bridge     string   `json:"bridge,omitempty"`
+	HostIP     string   `json:"host_ip,omitempty"`
+	HostRoutes []string `json:"host_routes,omitempty"`
 }
 
 type Port struct {
@@ -249,6 +251,8 @@ type PortDesired struct {
 	NetNS       string   `json:"netns,omitempty"`
 	BindingType string   `json:"binding_type"`
 	Bridge      string   `json:"bridge,omitempty"`
+	HostIP      string   `json:"host_ip,omitempty"`
+	HostRoutes  []string `json:"host_routes,omitempty"`
 	VhostSocket string   `json:"vhost_socket,omitempty"`
 	MTU         int      `json:"mtu"`
 	EnforceSG   bool     `json:"enforce_sg"`

@@ -736,9 +736,26 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 		if req.Binding.Bridge != "" && (len(req.Binding.Bridge) > 15 || strings.ContainsAny(req.Binding.Bridge, "/ \t\n")) {
 			return nil, fmt.Errorf("%w: invalid bridge name %q", ErrInvalid, req.Binding.Bridge)
 		}
+		if req.Binding.HostIP != "" {
+			if _, err := parsePrefix(req.Binding.HostIP); err != nil {
+				return nil, fmt.Errorf("%w: invalid host_ip %q", ErrInvalid, req.Binding.HostIP)
+			}
+		}
+		for _, hr := range req.Binding.HostRoutes {
+			parts := strings.SplitN(hr, "=", 2)
+			if len(parts) != 2 {
+				return nil, fmt.Errorf("%w: invalid host_route %q (want cidr=gateway)", ErrInvalid, hr)
+			}
+			if _, err := parsePrefix(parts[0]); err != nil {
+				return nil, fmt.Errorf("%w: invalid host_route destination %q", ErrInvalid, parts[0])
+			}
+			if gw, err := netip.ParseAddr(parts[1]); err != nil || !gw.Is4() {
+				return nil, fmt.Errorf("%w: invalid host_route gateway %q", ErrInvalid, parts[1])
+			}
+		}
 	case "vhost":
-		if req.Binding.NetNS != "" || req.Binding.IfName != "" || req.Binding.Bridge != "" {
-			return nil, fmt.Errorf("%w: netns, ifname, and bridge are not valid for binding type vhost", ErrInvalid)
+		if req.Binding.NetNS != "" || req.Binding.IfName != "" || req.Binding.Bridge != "" || req.Binding.HostIP != "" || len(req.Binding.HostRoutes) > 0 {
+			return nil, fmt.Errorf("%w: netns, ifname, bridge, and host routes are not valid for binding type vhost", ErrInvalid)
 		}
 	default:
 		return nil, fmt.Errorf("%w: binding type must be netns, kvm, or vhost", ErrInvalid)
@@ -1164,6 +1181,8 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			NetNS:       p.Binding.NetNS,
 			BindingType: p.Binding.Type,
 			Bridge:      p.Binding.Bridge,
+			HostIP:      p.Binding.HostIP,
+			HostRoutes:  p.Binding.HostRoutes,
 			VhostSocket: vhostSocket,
 			MTU:         model.DefaultMTU,
 			EnforceSG:   enforceSG,

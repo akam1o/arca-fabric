@@ -422,6 +422,22 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 				}
 				_, _ = a.Runner.Run(ctx, "ip", "link", "set", p.Bridge, "up")
 			}
+			if p.HostIP != "" {
+				if _, err := a.Runner.Run(ctx, "ip", "addr", "replace", p.HostIP, "dev", p.TapName); err != nil {
+					return fmt.Errorf("set host IP %s on %s: %w", p.HostIP, p.TapName, err)
+				}
+			}
+			for _, hr := range p.HostRoutes {
+				parts := strings.SplitN(hr, "=", 2)
+				if len(parts) != 2 {
+					continue
+				}
+				gw := parts[1]
+				_, _ = a.Runner.Run(ctx, "ip", "route", "replace", gw+"/32", "dev", p.TapName)
+				if _, err := a.Runner.Run(ctx, "ip", "route", "replace", parts[0], "via", gw, "dev", p.TapName); err != nil {
+					return fmt.Errorf("set host route %s on %s: %w", hr, p.TapName, err)
+				}
+			}
 		}
 	}
 

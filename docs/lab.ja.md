@@ -253,6 +253,12 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - `neutron/arca_ml2.py` に `ArcaMechanismDriver` を追加し、network/subnet/port の create/delete/update post-commit イベントを実装しました。
 - 実コントローラに対してフェイクの Neutron コンテキストでドライバを直接実行し、`ml2-net`（`10.45.0.0/16`）、`ml2-sub`（`10.45.1.0/24`）、`ml2-port`（`10.45.1.10`、node3）を作成しました。`/v2.0/ports/ml2-port` で確認後、全リソースを削除しました。
 
+## ホスト Service Gateway スライス
+
+- KVM バインディングに `host_ip` と `host_routes` を追加しました。エージェントがホスト TAP 作成時に毎回適用するため、再適用後も設定が維持されます。
+- `p-svc`（`10.40.1.200`、node3、`type=kvm`、`host_ip=10.40.1.200/32`、`host_route=10.40.0.0/16=10.40.1.1`）により、node3 ホストから Fabric Pod への経路を確保しました。
+- kube-proxy に `--cluster-cidr=10.40.0.0/16` を設定すると API サーバーへの Service DNAT が動作し、CoreDNS が Ready になりました。CoreDNS への直接問い合わせで `kubernetes.default.svc.cluster.local` が `10.43.0.1` に解決されることを確認しました。ClusterIP `10.43.0.10:53` 経由の DNS はまだタイムアウトし、調査中です。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

@@ -18,6 +18,24 @@ func TestDesiredEqualIgnoresRevision(t *testing.T) {
 	}
 }
 
+func TestSGACLRuleFormatting(t *testing.T) {
+	got := sgACLRule("permit+reflect", "10.0.1.10/32", "0.0.0.0/0", model.SGRule{Protocol: "tcp", CIDR: "0.0.0.0/0", FromPort: 443, ToPort: 443})
+	want := "permit+reflect src 10.0.1.10/32 dst 0.0.0.0/0 proto 6 dport 443"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	got = sgACLRule("permit+reflect", "10.0.0.0/8", "10.0.1.10/32", model.SGRule{Protocol: "udp", CIDR: "10.0.0.0/8", FromPort: 1000, ToPort: 2000})
+	want = "permit+reflect src 10.0.0.0/8 dst 10.0.1.10/32 proto 17 dport 1000-2000"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	got = sgACLRule("permit+reflect", "0.0.0.0/0", "10.0.1.10/32", model.SGRule{Protocol: "icmp", CIDR: "0.0.0.0/0"})
+	want = "permit+reflect src 0.0.0.0/0 dst 10.0.1.10/32 proto 1"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestParseVXLANAndBridgeDomainLines(t *testing.T) {
 	line := "[0] instance 0 src 10.255.0.1 dst 10.255.0.2 src_port 4789 dst_port 4789 vni 10000 fib-idx 0 sw-if-idx 2 encap-dpo-idx 2"
 	m := vxlanLineRE.FindStringSubmatch(line)

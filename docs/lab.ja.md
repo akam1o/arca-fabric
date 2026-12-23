@@ -1,8 +1,8 @@
-# 2 ノードでの v0.1 ラボ検証
+# 2 ノードでのラボ検証（v0.1・v0.2）
 
 [English](lab.md) | 日本語
 
-2026-12-23 に、Debian 13 の 2 VM と FD.io VPP 26.10 で検証しました。
+2026-12-23 に、Debian 13 の 2 VM と FD.io VPP 26.10 で検証しました。v0.1 の記録の後に v0.2 の追記があります。
 
 ## 環境
 
@@ -62,8 +62,48 @@ FABRIC_TOKEN=dev-token PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 
 スクリプトは一意なリソースを作成し、通信・復旧の全項目を確認した後、終了時に Port、Subnet、VPC を削除します。
 
+## v0.2 の追記
+
+同じ `scripts/e2e.sh` が、v0.1 の全項目に加えて Phase 2 を実行します。
+
+### トポロジ
+
+```text
+VPC C (10.30.0.0/16), VRF 1000
+  Subnet 10.30.1.0/24, VNI 10017, ゲートウェイ 10.30.1.1
+    node1 fabric-...-c1  10.30.1.10  Security Group: Egress 全許可、Ingress なし
+  Subnet 10.30.2.0/24, VNI 10018, ゲートウェイ 10.30.2.1
+    node2 fabric-...-c2  10.30.2.10  Security Group: Ingress ICMP + TCP/8080、Egress 全許可
+    node2 fabric-...-c4  10.30.2.11  Security Group なし
+  Subnet 10.30.3.0/24, VNI 10019, Route Table rt-block（10.30.2.0/24 を blackhole）
+    node1 fabric-...-c3  10.30.3.10  Security Group: Egress 全許可、Ingress なし
+
+VPC D (10.30.0.0/16), VRF 1001, VPC C と同じ Subnet／CIDR
+  node1 fabric-...-d1  10.30.1.10
+  node2 fabric-...-d2  10.30.2.10
+```
+
+### 結果
+
+| 確認項目 | 結果 |
+|---|---|
+| p-c1 (`10.30.1.10`) から p-c4 (`10.30.2.11`) へ Subnet・ノードをまたいで通信 | 応答あり（分散ゲートウェイによるルーティング） |
+| p-c1 から p-c2 (`10.30.2.10`) へ ICMP 許可で ping | 応答あり |
+| p-c1 から p-c2 の TCP/8080 へ HTTP GET | HTTP 200 |
+| p-c2 から p-c1 へ ping（p-c1 に Ingress ルールなし） | 拒否 |
+| 許可された HTTP の戻り通信 | ステートフル ACL セッションで成功 |
+| sg-web の Ingress を TCP/8080 のみに更新 | 新規 ICMP ping は失敗、新規 HTTP GET は 200 |
+| p-c1（メイン Route Table）から p-c4 へ ping | 応答あり |
+| p-c3（rt-block で 10.30.2.0/24 を blackhole）から p-c4 へ ping | 拒否 |
+| VPC D: d1 から d2 (`10.30.2.10`) へ ping | 応答あり |
+| VPC D: d1 から VPC C 専用の `10.30.2.11` へ ping | 拒否（VRF／VNI 分離） |
+
+Phase 2 後の VPP には、各ノードに VRF テーブル `1000`／`1001`、Subnet ごとのゲートウェイループバック、双方向の VXLAN トンネル、Port TAP のステートフル ACL が存在します。`scripts/e2e.sh` は終了時に作成した Port、Subnet、Route Table、Security Group、VPC、テナントを削除します。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。
 - KVM バインディングの確認は TAP の作成と削除までです。QEMU ゲストの起動は自動テストに含めていません。ゲストには Port の MAC と MTU 1450 を設定してください。
-- FRR はインストール済みですが v0.1 では未使用です。動的 EVPN は v0.4 のマイルストーンです。
+- FRR はインストール済みですが未使用です。動的 EVPN は v0.4 のマイルストーンです。
+- v0.2 では Subnet 内でゲートウェイ IP を共通にしつつ、ゲートウェイ MAC はノードごとに異なる値を使います。Anycast ゲートウェイ MAC は、ルーティングされたパケットがノード間の L2 VXLAN を通過する際に VPP の L2 MAC 移動でドロップされたため、L3 設計を含む今後の対応としました。
+- Security Group を更新すると、そのノードの管理対象 VPP オブジェクトを再作成し ACL セッションをクリアしますが、既存の `netns` は保持するため、テスト用 HTTP サーバのようなテナントプロセスは継続します。

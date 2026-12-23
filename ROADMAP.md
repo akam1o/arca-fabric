@@ -4,6 +4,8 @@ English | [日本語](ROADMAP.ja.md)
 
 **Goal: Connect KVM virtual machines and Kubernetes Pods to the same self-hosted VPC and manage routing, access control, and operations through a shared API.**
 
+**Status:** v0.1.0 is tagged. The v0.2 lab scope (distributed routing, stateful security groups, and local/blackhole route tables) is implemented and verified on two Debian 13 nodes with VPP 26.10; see [docs/lab.md](docs/lab.md).
+
 The resource model draws on AWS VPC. The initial scope is a single site with IPv4 and an operator-provided IP underlay. AWS API compatibility, multiple regions, and automated physical network provisioning are outside the scope of v1.0. The milestones below propose a development sequence. Each release must pass its acceptance tests on real infrastructure.
 
 ## First public demo (v0.3)

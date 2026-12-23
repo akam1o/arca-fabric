@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/netip"
 	"regexp"
 	"sort"
@@ -37,6 +38,23 @@ func parsePrefix(value string) (netip.Prefix, error) {
 		return netip.Prefix{}, fmt.Errorf("%w: only IPv4 is supported", ErrInvalid)
 	}
 	return p.Masked(), nil
+}
+
+func gatewayFor(p netip.Prefix) netip.Addr {
+	return p.Addr().Next()
+}
+
+// gatewayMAC returns a node-specific gateway MAC for a subnet. Each compute
+// node owns the same gateway IP, but a distinct MAC avoids L2 VXLAN MAC-move
+// drops when routed packets carry the gateway MAC between nodes.
+func gatewayMAC(nodeName string, vni int) string {
+	h := fnv.New32()
+	_, _ = h.Write([]byte(nodeName))
+	hi := uint16(h.Sum32() & 0xffff)
+	if hi == 0 {
+		hi = 1
+	}
+	return fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", hi>>8, hi&0xff, (vni>>16)&0xff, (vni>>8)&0xff, vni&0xff)
 }
 
 func CreateNode(st *model.State, name, underlayIP string, prefixLen int) (*model.Node, error) {
@@ -100,6 +118,10 @@ func CreateVPC(st *model.State, id, tenantID, name, cidr string) (*model.VPC, er
 	if err := validateName("vpc", id); err != nil {
 		return nil, err
 	}
+	mainRT := "rt-" + id
+	if err := validateName("route table", mainRT); err != nil {
+		return nil, fmt.Errorf("%w: vpc id %q is too long for its main route table id", ErrInvalid, id)
+	}
 	if _, ok := st.Tenants[tenantID]; !ok {
 		return nil, fmt.Errorf("%w: tenant %q", ErrNotFound, tenantID)
 	}
@@ -116,12 +138,33 @@ func CreateVPC(st *model.State, id, tenantID, name, cidr string) (*model.VPC, er
 	if name == "" {
 		name = id
 	}
-	v := &model.VPC{ID: id, TenantID: tenantID, Name: name, CIDR: p.String(), CreatedAt: time.Now().UTC()}
+	vrfID := st.NextVRF
+	st.NextVRF++
+	now := time.Now().UTC()
+	v := &model.VPC{
+		ID:           id,
+		TenantID:     tenantID,
+		Name:         name,
+		CIDR:         p.String(),
+		VRFID:        vrfID,
+		RouteTableID: mainRT,
+		CreatedAt:    now,
+	}
 	st.VPCs[id] = v
+	st.RouteTables[mainRT] = &model.RouteTable{
+		ID:        mainRT,
+		VPCID:     id,
+		Routes:    []model.Route{{Destination: p.String(), Target: "local"}},
+		CreatedAt: now,
+	}
 	return v, nil
 }
 
 func CreateSubnet(st *model.State, id, vpcID, name, cidr string) (*model.Subnet, error) {
+	return CreateSubnetWithRouteTable(st, id, vpcID, name, cidr, "")
+}
+
+func CreateSubnetWithRouteTable(st *model.State, id, vpcID, name, cidr, routeTableID string) (*model.Subnet, error) {
 	if err := validateName("subnet", id); err != nil {
 		return nil, err
 	}
@@ -152,30 +195,270 @@ func CreateSubnet(st *model.State, id, vpcID, name, cidr string) (*model.Subnet,
 			return nil, fmt.Errorf("%w: subnet %s overlaps subnet %q (%s) in VPC %s", ErrConflict, p, existing.ID, existing.CIDR, vpcID)
 		}
 	}
+	if routeTableID == "" {
+		routeTableID = vpc.RouteTableID
+	}
+	rt, ok := st.RouteTables[routeTableID]
+	if !ok || rt.VPCID != vpcID {
+		return nil, fmt.Errorf("%w: route table %q in vpc %q", ErrInvalid, routeTableID, vpcID)
+	}
 	if name == "" {
 		name = id
 	}
 	vni := st.NextVNI
 	st.NextVNI++
 	s := &model.Subnet{
-		ID:        id,
-		VPCID:     vpcID,
-		Name:      name,
-		CIDR:      p.String(),
-		VNI:       vni,
-		CreatedAt: time.Now().UTC(),
+		ID:           id,
+		VPCID:        vpcID,
+		Name:         name,
+		CIDR:         p.String(),
+		VNI:          vni,
+		RouteTableID: routeTableID,
+		CreatedAt:    time.Now().UTC(),
 	}
 	st.Subnets[id] = s
 	return s, nil
 }
 
+func DeleteVPC(st *model.State, id string) error {
+	if _, ok := st.VPCs[id]; !ok {
+		return fmt.Errorf("%w: vpc %q", ErrNotFound, id)
+	}
+	for _, s := range st.Subnets {
+		if s.VPCID == id {
+			return fmt.Errorf("%w: vpc %q still has subnet %q", ErrConflict, id, s.ID)
+		}
+	}
+	for _, sg := range st.SecurityGroups {
+		if sg.VPCID == id {
+			return fmt.Errorf("%w: vpc %q still has security group %q", ErrConflict, id, sg.ID)
+		}
+	}
+	for rtID, rt := range st.RouteTables {
+		if rt.VPCID == id {
+			delete(st.RouteTables, rtID)
+		}
+	}
+	delete(st.VPCs, id)
+	return nil
+}
+
+func DeleteSubnet(st *model.State, id string) error {
+	if _, ok := st.Subnets[id]; !ok {
+		return fmt.Errorf("%w: subnet %q", ErrNotFound, id)
+	}
+	for _, p := range st.Ports {
+		if p.SubnetID == id {
+			return fmt.Errorf("%w: subnet %q still has port %q", ErrConflict, id, p.ID)
+		}
+	}
+	delete(st.Subnets, id)
+	return nil
+}
+
+func normalizeRules(rules []model.SGRule) ([]model.SGRule, error) {
+	out := make([]model.SGRule, 0, len(rules))
+	for _, r := range rules {
+		r.Protocol = strings.ToLower(strings.TrimSpace(r.Protocol))
+		if r.Protocol == "" {
+			r.Protocol = "all"
+		}
+		switch r.Protocol {
+		case "tcp", "udp":
+			if r.FromPort < 0 || r.ToPort < 0 || r.FromPort > 65535 || r.ToPort > 65535 {
+				return nil, fmt.Errorf("%w: port must be 0..65535", ErrInvalid)
+			}
+			if r.FromPort == 0 && r.ToPort == 0 {
+				// all ports
+			} else if r.FromPort == 0 || r.ToPort == 0 || r.FromPort > r.ToPort {
+				return nil, fmt.Errorf("%w: invalid port range %d-%d", ErrInvalid, r.FromPort, r.ToPort)
+			}
+		case "icmp", "all":
+			r.FromPort, r.ToPort = 0, 0
+		default:
+			return nil, fmt.Errorf("%w: protocol must be tcp, udp, icmp, or all", ErrInvalid)
+		}
+		p, err := parsePrefix(r.CIDR)
+		if err != nil {
+			return nil, err
+		}
+		r.CIDR = p.String()
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func CreateSecurityGroup(st *model.State, id, tenantID, vpcID, name string, ingress, egress []model.SGRule) (*model.SecurityGroup, error) {
+	if err := validateName("security group", id); err != nil {
+		return nil, err
+	}
+	if _, ok := st.SecurityGroups[id]; ok {
+		return nil, fmt.Errorf("%w: security group %q already exists", ErrConflict, id)
+	}
+	if _, ok := st.Tenants[tenantID]; !ok {
+		return nil, fmt.Errorf("%w: tenant %q", ErrNotFound, tenantID)
+	}
+	vpc, ok := st.VPCs[vpcID]
+	if !ok {
+		return nil, fmt.Errorf("%w: vpc %q", ErrNotFound, vpcID)
+	}
+	if vpc.TenantID != tenantID {
+		return nil, fmt.Errorf("%w: vpc %q does not belong to tenant %q", ErrInvalid, vpcID, tenantID)
+	}
+	in, err := normalizeRules(ingress)
+	if err != nil {
+		return nil, err
+	}
+	out, err := normalizeRules(egress)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = id
+	}
+	sg := &model.SecurityGroup{
+		ID:        id,
+		TenantID:  tenantID,
+		VPCID:     vpcID,
+		Name:      name,
+		Ingress:   in,
+		Egress:    out,
+		CreatedAt: time.Now().UTC(),
+	}
+	st.SecurityGroups[id] = sg
+	return sg, nil
+}
+
+func UpdateSecurityGroup(st *model.State, id string, ingress, egress []model.SGRule) (*model.SecurityGroup, error) {
+	sg, ok := st.SecurityGroups[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: security group %q", ErrNotFound, id)
+	}
+	in, err := normalizeRules(ingress)
+	if err != nil {
+		return nil, err
+	}
+	out, err := normalizeRules(egress)
+	if err != nil {
+		return nil, err
+	}
+	sg.Ingress = in
+	sg.Egress = out
+	return sg, nil
+}
+
+func DeleteSecurityGroup(st *model.State, id string) error {
+	if _, ok := st.SecurityGroups[id]; !ok {
+		return fmt.Errorf("%w: security group %q", ErrNotFound, id)
+	}
+	for _, p := range st.Ports {
+		for _, sgID := range p.SecurityGroupIDs {
+			if sgID == id {
+				return fmt.Errorf("%w: security group %q is used by port %q", ErrConflict, id, p.ID)
+			}
+		}
+	}
+	delete(st.SecurityGroups, id)
+	return nil
+}
+
+func normalizeRoutes(st *model.State, vpc *model.VPC, routes []model.Route) ([]model.Route, error) {
+	vpcPrefix, _ := netip.ParsePrefix(vpc.CIDR)
+	seen := map[string]bool{}
+	var local *model.Route
+	blackholes := make([]model.Route, 0)
+	for _, r := range routes {
+		p, err := parsePrefix(r.Destination)
+		if err != nil {
+			return nil, err
+		}
+		dest := p.String()
+		if seen[dest] {
+			return nil, fmt.Errorf("%w: duplicate route destination %s", ErrConflict, dest)
+		}
+		seen[dest] = true
+		switch r.Target {
+		case "local":
+			if dest != vpcPrefix.String() {
+				return nil, fmt.Errorf("%w: local route destination must equal VPC CIDR %s", ErrInvalid, vpc.CIDR)
+			}
+			rr := model.Route{Destination: dest, Target: "local"}
+			local = &rr
+		case "blackhole":
+			blackholes = append(blackholes, model.Route{Destination: dest, Target: "blackhole"})
+		default:
+			return nil, fmt.Errorf("%w: route target must be local or blackhole", ErrInvalid)
+		}
+	}
+	if local == nil {
+		local = &model.Route{Destination: vpcPrefix.String(), Target: "local"}
+	}
+	sort.Slice(blackholes, func(i, j int) bool { return blackholes[i].Destination < blackholes[j].Destination })
+	return append([]model.Route{*local}, blackholes...), nil
+}
+
+func CreateRouteTable(st *model.State, id, vpcID string, routes []model.Route) (*model.RouteTable, error) {
+	if err := validateName("route table", id); err != nil {
+		return nil, err
+	}
+	if _, ok := st.RouteTables[id]; ok {
+		return nil, fmt.Errorf("%w: route table %q already exists", ErrConflict, id)
+	}
+	vpc, ok := st.VPCs[vpcID]
+	if !ok {
+		return nil, fmt.Errorf("%w: vpc %q", ErrNotFound, vpcID)
+	}
+	normalized, err := normalizeRoutes(st, vpc, routes)
+	if err != nil {
+		return nil, err
+	}
+	rt := &model.RouteTable{ID: id, VPCID: vpcID, Routes: normalized, CreatedAt: time.Now().UTC()}
+	st.RouteTables[id] = rt
+	return rt, nil
+}
+
+func UpdateRouteTable(st *model.State, id string, routes []model.Route) (*model.RouteTable, error) {
+	rt, ok := st.RouteTables[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: route table %q", ErrNotFound, id)
+	}
+	vpc, ok := st.VPCs[rt.VPCID]
+	if !ok {
+		return nil, fmt.Errorf("%w: vpc %q", ErrNotFound, rt.VPCID)
+	}
+	normalized, err := normalizeRoutes(st, vpc, routes)
+	if err != nil {
+		return nil, err
+	}
+	rt.Routes = normalized
+	return rt, nil
+}
+
+func DeleteRouteTable(st *model.State, id string) error {
+	rt, ok := st.RouteTables[id]
+	if !ok {
+		return fmt.Errorf("%w: route table %q", ErrNotFound, id)
+	}
+	if vpc := st.VPCs[rt.VPCID]; vpc != nil && vpc.RouteTableID == id {
+		return fmt.Errorf("%w: route table %q is the main table of vpc %q", ErrConflict, id, vpc.ID)
+	}
+	for _, sn := range st.Subnets {
+		if sn.RouteTableID == id {
+			return fmt.Errorf("%w: route table %q is used by subnet %q", ErrConflict, id, sn.ID)
+		}
+	}
+	delete(st.RouteTables, id)
+	return nil
+}
+
 type PortRequest struct {
-	ID      string        `json:"id"`
-	Name    string        `json:"name,omitempty"`
-	Subnet  string        `json:"subnet_id"`
-	IP      string        `json:"ip,omitempty"`
-	MAC     string        `json:"mac,omitempty"`
-	Binding model.Binding `json:"binding"`
+	ID               string        `json:"id"`
+	Name             string        `json:"name,omitempty"`
+	Subnet           string        `json:"subnet_id"`
+	IP               string        `json:"ip,omitempty"`
+	MAC              string        `json:"mac,omitempty"`
+	Binding          model.Binding `json:"binding"`
+	SecurityGroupIDs []string      `json:"security_groups,omitempty"`
 }
 
 func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
@@ -198,9 +481,7 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 	}
 	switch req.Binding.Type {
 	case "netns":
-		if req.Binding.NetNS == "" {
-			req.Binding.NetNS = ""
-		} else if !strings.HasPrefix(req.Binding.NetNS, "fabric-") || len(req.Binding.NetNS) > 63 {
+		if req.Binding.NetNS != "" && (!strings.HasPrefix(req.Binding.NetNS, "fabric-") || len(req.Binding.NetNS) > 63) {
 			return nil, fmt.Errorf("%w: netns must start with fabric- and be at most 63 characters", ErrInvalid)
 		}
 	case "kvm":
@@ -210,6 +491,23 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 	default:
 		return nil, fmt.Errorf("%w: binding type must be netns or kvm", ErrInvalid)
 	}
+
+	sgIDs := make([]string, 0, len(req.SecurityGroupIDs))
+	seen := map[string]bool{}
+	for _, id := range req.SecurityGroupIDs {
+		sg, ok := st.SecurityGroups[id]
+		if !ok {
+			return nil, fmt.Errorf("%w: security group %q", ErrNotFound, id)
+		}
+		if sg.VPCID != subnet.VPCID {
+			return nil, fmt.Errorf("%w: security group %q belongs to vpc %q, not %q", ErrInvalid, id, sg.VPCID, subnet.VPCID)
+		}
+		if !seen[id] {
+			seen[id] = true
+			sgIDs = append(sgIDs, id)
+		}
+	}
+	sort.Strings(sgIDs)
 
 	subnetPrefix, _ := netip.ParsePrefix(subnet.CIDR)
 	ip, err := chooseIP(st, subnet, subnetPrefix, req.IP)
@@ -229,16 +527,17 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 		req.Name = req.ID
 	}
 	p := &model.Port{
-		ID:        req.ID,
-		Name:      req.Name,
-		TenantID:  vpc.TenantID,
-		VPCID:     vpc.ID,
-		SubnetID:  subnet.ID,
-		IP:        ip.String(),
-		MAC:       mac,
-		TapID:     tapID,
-		Binding:   req.Binding,
-		CreatedAt: time.Now().UTC(),
+		ID:               req.ID,
+		Name:             req.Name,
+		TenantID:         vpc.TenantID,
+		VPCID:            vpc.ID,
+		SubnetID:         subnet.ID,
+		IP:               ip.String(),
+		MAC:              mac,
+		TapID:            tapID,
+		SecurityGroupIDs: sgIDs,
+		Binding:          req.Binding,
+		CreatedAt:        time.Now().UTC(),
 	}
 	st.Ports[p.ID] = p
 	return p, nil
@@ -252,34 +551,6 @@ func DeletePort(st *model.State, id string) error {
 	return nil
 }
 
-func DeleteSubnet(st *model.State, id string) error {
-	s, ok := st.Subnets[id]
-	if !ok {
-		return fmt.Errorf("%w: subnet %q", ErrNotFound, id)
-	}
-	for _, p := range st.Ports {
-		if p.SubnetID == id {
-			return fmt.Errorf("%w: subnet %q still has port %q", ErrConflict, id, p.ID)
-		}
-	}
-	_ = s
-	delete(st.Subnets, id)
-	return nil
-}
-
-func DeleteVPC(st *model.State, id string) error {
-	if _, ok := st.VPCs[id]; !ok {
-		return fmt.Errorf("%w: vpc %q", ErrNotFound, id)
-	}
-	for _, s := range st.Subnets {
-		if s.VPCID == id {
-			return fmt.Errorf("%w: vpc %q still has subnet %q", ErrConflict, id, s.ID)
-		}
-	}
-	delete(st.VPCs, id)
-	return nil
-}
-
 func chooseIP(st *model.State, subnet *model.Subnet, prefix netip.Prefix, requested string) (netip.Addr, error) {
 	used := map[netip.Addr]string{}
 	for _, p := range st.Ports {
@@ -290,7 +561,7 @@ func chooseIP(st *model.State, subnet *model.Subnet, prefix netip.Prefix, reques
 		used[a] = p.ID
 	}
 	reserved := func(a netip.Addr) bool {
-		return a == prefix.Addr() || a == lastAddr(prefix) || a == prefix.Addr().Next()
+		return a == prefix.Addr() || a == lastAddr(prefix) || a == gatewayFor(prefix)
 	}
 	if requested != "" {
 		a, err := netip.ParseAddr(requested)
@@ -354,8 +625,6 @@ func chooseMAC(st *model.State, subnetID, requested string) (string, error) {
 	}
 	for {
 		id := st.NextTapID
-		// This helper is called before NextTapID is incremented. Generate from a
-		// temporary candidate; collisions are practically impossible but checked.
 		m := fmt.Sprintf("02:00:00:%02x:%02x:%02x", (id>>16)&0xff, (id>>8)&0xff, id&0xff)
 		if _, ok := used[m]; !ok {
 			return m, nil
@@ -366,6 +635,27 @@ func chooseMAC(st *model.State, subnetID, requested string) (string, error) {
 
 func prefixesOverlap(a, b netip.Prefix) bool {
 	return a.Contains(b.Addr()) || b.Contains(a.Addr())
+}
+
+func subnetBlackholes(st *model.State, subnet *model.Subnet) []string {
+	rtID := subnet.RouteTableID
+	if rtID == "" {
+		if vpc := st.VPCs[subnet.VPCID]; vpc != nil {
+			rtID = vpc.RouteTableID
+		}
+	}
+	rt := st.RouteTables[rtID]
+	if rt == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range rt.Routes {
+		if r.Target == "blackhole" {
+			out = append(out, r.Destination)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, error) {
@@ -381,17 +671,36 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 	}
 	sort.Strings(peers)
 
-	// Which nodes have ports in each subnet?
+	// Which nodes have ports in each subnet/VPC, and which VPCs have local ports?
+	// Every node that has any port in a VPC gets a BVI for every active subnet in
+	// that VPC, so all nodes in the VPC participate in each subnet's L2 VXLAN.
 	nodesBySubnet := map[string]map[string]bool{}
+	nodesByVPC := map[string]map[string]bool{}
+	localVPCs := map[string]bool{}
 	for _, p := range st.Ports {
 		if nodesBySubnet[p.SubnetID] == nil {
 			nodesBySubnet[p.SubnetID] = map[string]bool{}
 		}
 		nodesBySubnet[p.SubnetID][p.Binding.Node] = true
+		if nodesByVPC[p.VPCID] == nil {
+			nodesByVPC[p.VPCID] = map[string]bool{}
+		}
+		nodesByVPC[p.VPCID][p.Binding.Node] = true
+		if p.Binding.Node == nodeName {
+			localVPCs[p.VPCID] = true
+		}
 	}
 
+	vpcs := make([]model.VPCDesired, 0, len(localVPCs))
+	for _, v := range st.VPCs {
+		if !localVPCs[v.ID] {
+			continue
+		}
+		vpcs = append(vpcs, model.VPCDesired{ID: v.ID, VRFID: v.VRFID})
+	}
+	sort.Slice(vpcs, func(i, j int) bool { return vpcs[i].ID < vpcs[j].ID })
+
 	ports := make([]model.PortDesired, 0)
-	localSubnets := map[string]bool{}
 	for _, p := range st.Ports {
 		if p.Binding.Node != nodeName {
 			continue
@@ -400,10 +709,28 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 		if !ok {
 			continue
 		}
+		vpc, ok := st.VPCs[p.VPCID]
+		if !ok {
+			continue
+		}
 		prefix, _ := netip.ParsePrefix(subnet.CIDR)
 		tapName := fmt.Sprintf("fabric%d", p.TapID)
 		if p.Binding.Type == "netns" {
 			tapName = "eth0"
+		}
+		enforceSG := len(p.SecurityGroupIDs) > 0
+		var ingress, egress []model.SGRule
+		if enforceSG {
+			sgIDs := append([]string(nil), p.SecurityGroupIDs...)
+			sort.Strings(sgIDs)
+			for _, sgID := range sgIDs {
+				sg := st.SecurityGroups[sgID]
+				if sg == nil {
+					continue
+				}
+				ingress = append(ingress, sg.Ingress...)
+				egress = append(egress, sg.Egress...)
+			}
 		}
 		ports = append(ports, model.PortDesired{
 			ID:          p.ID,
@@ -414,37 +741,53 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			IP:          p.IP,
 			PrefixLen:   prefix.Bits(),
 			MAC:         p.MAC,
+			Gateway:     gatewayFor(prefix).String(),
+			GatewayMAC:  gatewayMAC(nodeName, subnet.VNI),
 			TapID:       p.TapID,
 			TapName:     tapName,
 			NetNS:       p.Binding.NetNS,
 			BindingType: p.Binding.Type,
 			MTU:         model.DefaultMTU,
+			EnforceSG:   enforceSG,
+			Ingress:     ingress,
+			Egress:      egress,
+			Blackholes:  subnetBlackholes(st, subnet),
 		})
-		localSubnets[p.SubnetID] = true
+		_ = vpc
 	}
 	sort.Slice(ports, func(i, j int) bool { return ports[i].TapID < ports[j].TapID })
 
-	subnets := make([]model.SubnetDesired, 0, len(localSubnets))
+	subnets := make([]model.SubnetDesired, 0)
 	for _, s := range st.Subnets {
-		if !localSubnets[s.ID] {
+		if !localVPCs[s.VPCID] || len(nodesBySubnet[s.ID]) == 0 {
 			continue
 		}
+		vpc := st.VPCs[s.VPCID]
+		if vpc == nil {
+			continue
+		}
+		prefix, _ := netip.ParsePrefix(s.CIDR)
 		var subnetPeers []string
 		for _, n := range st.Nodes {
 			if n.Name == nodeName {
 				continue
 			}
-			if nodesBySubnet[s.ID][n.Name] {
+			if nodesByVPC[s.VPCID][n.Name] {
 				subnetPeers = append(subnetPeers, n.UnderlayIP)
 			}
 		}
 		sort.Strings(subnetPeers)
 		subnets = append(subnets, model.SubnetDesired{
-			ID:    s.ID,
-			VPCID: s.VPCID,
-			VNI:   s.VNI,
-			MTU:   model.DefaultMTU,
-			Peers: subnetPeers,
+			ID:         s.ID,
+			VPCID:      s.VPCID,
+			VRFID:      vpc.VRFID,
+			VNI:        s.VNI,
+			MTU:        model.DefaultMTU,
+			PrefixLen:  prefix.Bits(),
+			Gateway:    gatewayFor(prefix).String(),
+			GatewayMAC: gatewayMAC(nodeName, s.VNI),
+			Blackholes: subnetBlackholes(st, s),
+			Peers:      subnetPeers,
 		})
 	}
 	sort.Slice(subnets, func(i, j int) bool { return subnets[i].VNI < subnets[j].VNI })
@@ -457,6 +800,7 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			PrefixLen: node.PrefixLen,
 			Peers:     peers,
 		},
+		VPCs:    vpcs,
 		Subnets: subnets,
 		Ports:   ports,
 	}, nil

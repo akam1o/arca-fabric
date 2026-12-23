@@ -97,8 +97,10 @@ func TestNodeDesiredPeersAndBindings(t *testing.T) {
 				t.Fatalf("s1 peers = %v", s.Peers)
 			}
 		case "s2":
-			if len(s.Peers) != 0 {
-				t.Fatalf("s2 should have no remote peers, got %v", s.Peers)
+			// n2 has a port in the same VPC, so it also owns a BVI for s2 and
+			// needs a bidirectional L2 VXLAN tunnel even without an s2 port.
+			if len(s.Peers) != 1 || s.Peers[0] != "10.255.0.2" {
+				t.Fatalf("s2 peers = %v", s.Peers)
 			}
 		}
 	}
@@ -111,6 +113,107 @@ func TestNodeDesiredPeersAndBindings(t *testing.T) {
 	}
 	if d2.Ports[0].TapName != "fabric1001" {
 		t.Fatalf("kvm tap name = %q", d2.Ports[0].TapName)
+	}
+}
+
+func TestSecurityGroupsRouteTablesAndRoutingDesired(t *testing.T) {
+	st := model.NewState()
+	_, _ = CreateNode(st, "n1", "10.255.0.1", 30)
+	_, _ = CreateNode(st, "n2", "10.255.0.2", 30)
+	_, _ = CreateTenant(st, "t1", "")
+	vpc, err := CreateVPC(st, "v1", "t1", "", "10.30.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vpc.VRFID == 0 || vpc.RouteTableID != "rt-v1" {
+		t.Fatalf("unexpected vpc fields: %+v", vpc)
+	}
+	mainRT := st.RouteTables["rt-v1"]
+	if mainRT == nil || len(mainRT.Routes) != 1 || mainRT.Routes[0].Target != "local" {
+		t.Fatalf("main route table missing local route: %+v", mainRT)
+	}
+	if _, err := CreateSecurityGroup(st, "sg1", "t1", "v1", "", []model.SGRule{{Protocol: "tcp", CIDR: "0.0.0.0/0", FromPort: 80, ToPort: 80}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateSecurityGroup(st, "bad", "t1", "v1", "", []model.SGRule{{Protocol: "sctp", CIDR: "0.0.0.0/0"}}, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected invalid protocol, got %v", err)
+	}
+	if _, err := CreateSecurityGroup(st, "bad2", "t1", "v1", "", []model.SGRule{{Protocol: "tcp", CIDR: "0.0.0.0/0", FromPort: 90, ToPort: 80}}, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected invalid port range, got %v", err)
+	}
+	rt, err := CreateRouteTable(st, "rt-block", "v1", []model.Route{{Destination: "10.30.2.0/24", Target: "blackhole"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rt.Routes) != 2 || rt.Routes[0].Target != "local" {
+		t.Fatalf("route table should have local + blackhole: %+v", rt.Routes)
+	}
+	if _, err := CreateRouteTable(st, "rt-bad", "v1", []model.Route{{Destination: "10.0.0.0/8", Target: "local"}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected local route validation error, got %v", err)
+	}
+	if err := DeleteRouteTable(st, "rt-v1"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected main table delete conflict, got %v", err)
+	}
+	if _, err := CreateSubnetWithRouteTable(st, "s1", "v1", "", "10.30.1.0/24", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateSubnetWithRouteTable(st, "s2", "v1", "", "10.30.2.0/24", "rt-block"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateSubnetWithRouteTable(st, "s3", "v1", "", "10.30.3.0/24", "rt-v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteRouteTable(st, "rt-block"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected in-use table delete conflict, got %v", err)
+	}
+	if _, err := CreatePort(st, PortRequest{ID: "p1", Subnet: "s1", Binding: model.Binding{Type: "netns", Node: "n1"}, SecurityGroupIDs: []string{"sg1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreatePort(st, PortRequest{ID: "p2", Subnet: "s2", Binding: model.Binding{Type: "netns", Node: "n2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteSecurityGroup(st, "sg1"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected in-use SG delete conflict, got %v", err)
+	}
+
+	d1, err := BuildNodeDesired(st, "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d1.VPCs) != 1 || d1.VPCs[0].VRFID != vpc.VRFID {
+		t.Fatalf("unexpected VPC desired: %+v", d1.VPCs)
+	}
+	if len(d1.Subnets) != 2 {
+		t.Fatalf("n1 subnets = %d, want 2 (active subnets in the VPC)", len(d1.Subnets))
+	}
+	for _, sn := range d1.Subnets {
+		if sn.Gateway == "" || sn.GatewayMAC == "" || sn.VRFID != vpc.VRFID {
+			t.Fatalf("incomplete subnet desired: %+v", sn)
+		}
+		if sn.ID == "s2" && (len(sn.Blackholes) != 1 || sn.Blackholes[0] != "10.30.2.0/24") {
+			t.Fatalf("s2 blackholes = %v", sn.Blackholes)
+		}
+		if len(sn.Peers) != 1 || sn.Peers[0] != "10.255.0.2" {
+			t.Fatalf("subnet %s peers = %v", sn.ID, sn.Peers)
+		}
+	}
+	if len(d1.Ports) != 1 || !d1.Ports[0].EnforceSG || len(d1.Ports[0].Ingress) != 1 || d1.Ports[0].Gateway == "" {
+		t.Fatalf("unexpected port desired: %+v", d1.Ports)
+	}
+	d2, _ := BuildNodeDesired(st, "n2")
+	var s1MAC1, s1MAC2 string
+	for _, sn := range d1.Subnets {
+		if sn.ID == "s1" {
+			s1MAC1 = sn.GatewayMAC
+		}
+	}
+	for _, sn := range d2.Subnets {
+		if sn.ID == "s1" {
+			s1MAC2 = sn.GatewayMAC
+		}
+	}
+	if s1MAC1 == "" || s1MAC1 == s1MAC2 {
+		t.Fatalf("same subnet gateway MAC must be node-specific: %q vs %q", s1MAC1, s1MAC2)
 	}
 }
 

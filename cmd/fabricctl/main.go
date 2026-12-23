@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -120,8 +121,174 @@ func run(c *client, resource, action string, args []string) error {
 		return runSubnet(c, action, args)
 	case "port":
 		return runPort(c, action, args)
+	case "security-group", "sg":
+		return runSecurityGroup(c, action, args)
+	case "route-table", "rt":
+		return runRouteTable(c, action, args)
 	default:
 		return fmt.Errorf("unknown resource %q", resource)
+	}
+}
+
+type sgRule struct {
+	Protocol string `json:"protocol"`
+	CIDR     string `json:"cidr"`
+	FromPort int    `json:"from_port,omitempty"`
+	ToPort   int    `json:"to_port,omitempty"`
+}
+
+func parseRules(spec string) ([]sgRule, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return []sgRule{}, nil
+	}
+	var out []sgRule
+	for _, part := range strings.Split(spec, ",") {
+		fields := strings.Split(strings.TrimSpace(part), ":")
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("invalid rule %q (want protocol:port[-port]:cidr)", part)
+		}
+		proto := strings.ToLower(strings.TrimSpace(fields[0]))
+		portSpec := strings.TrimSpace(fields[1])
+		cidr := strings.TrimSpace(fields[2])
+		from, to := 0, 0
+		if proto == "tcp" || proto == "udp" {
+			if portSpec != "" && portSpec != "0" {
+				if idx := strings.Index(portSpec, "-"); idx >= 0 {
+					a, err := strconv.Atoi(portSpec[:idx])
+					if err != nil {
+						return nil, fmt.Errorf("invalid port range %q", portSpec)
+					}
+					b, err := strconv.Atoi(portSpec[idx+1:])
+					if err != nil {
+						return nil, fmt.Errorf("invalid port range %q", portSpec)
+					}
+					from, to = a, b
+				} else {
+					p, err := strconv.Atoi(portSpec)
+					if err != nil {
+						return nil, fmt.Errorf("invalid port %q", portSpec)
+					}
+					from, to = p, p
+				}
+			}
+		}
+		out = append(out, sgRule{Protocol: proto, CIDR: cidr, FromPort: from, ToPort: to})
+	}
+	return out, nil
+}
+
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+func runSecurityGroup(c *client, action string, args []string) error {
+	switch action {
+	case "list":
+		return c.print(http.MethodGet, "/v1/security-groups", nil)
+	case "delete":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl security-group delete <id>")
+		}
+		return c.print(http.MethodDelete, "/v1/security-groups/"+args[0], nil)
+	case "create":
+		fs := flag.NewFlagSet("security-group create", flag.ContinueOnError)
+		tenant := fs.String("tenant", "", "tenant id")
+		vpc := fs.String("vpc", "", "VPC id")
+		name := fs.String("name", "", "display name")
+		ingress := fs.String("ingress", "", "rules: proto:port[-port]:cidr,...")
+		egress := fs.String("egress", "", "rules: proto:port[-port]:cidr,...")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 || *tenant == "" || *vpc == "" {
+			return fmt.Errorf("usage: fabricctl security-group create <id> --tenant <tenant> --vpc <vpc> [--ingress RULES] [--egress RULES]")
+		}
+		in, err := parseRules(*ingress)
+		if err != nil {
+			return err
+		}
+		out, err := parseRules(*egress)
+		if err != nil {
+			return err
+		}
+		return c.print(http.MethodPost, "/v1/security-groups", map[string]any{
+			"id": pos[0], "tenant_id": *tenant, "vpc_id": *vpc, "name": *name, "ingress": in, "egress": out,
+		})
+	case "update":
+		fs := flag.NewFlagSet("security-group update", flag.ContinueOnError)
+		ingress := fs.String("ingress", "", "rules: proto:port[-port]:cidr,...")
+		egress := fs.String("egress", "", "rules: proto:port[-port]:cidr,...")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: fabricctl security-group update <id> [--ingress RULES] [--egress RULES]")
+		}
+		in, err := parseRules(*ingress)
+		if err != nil {
+			return err
+		}
+		out, err := parseRules(*egress)
+		if err != nil {
+			return err
+		}
+		return c.print(http.MethodPut, "/v1/security-groups/"+pos[0], map[string]any{"ingress": in, "egress": out})
+	default:
+		return fmt.Errorf("unknown security-group action %q", action)
+	}
+}
+
+func runRouteTable(c *client, action string, args []string) error {
+	switch action {
+	case "list":
+		return c.print(http.MethodGet, "/v1/route-tables", nil)
+	case "delete":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl route-table delete <id>")
+		}
+		return c.print(http.MethodDelete, "/v1/route-tables/"+args[0], nil)
+	case "create":
+		fs := flag.NewFlagSet("route-table create", flag.ContinueOnError)
+		vpc := fs.String("vpc", "", "VPC id")
+		var blackholes stringList
+		fs.Var(&blackholes, "blackhole", "blackhole destination CIDR (repeatable)")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 || *vpc == "" {
+			return fmt.Errorf("usage: fabricctl route-table create <id> --vpc <vpc> [--blackhole CIDR]...")
+		}
+		routes := make([]map[string]string, 0, len(blackholes))
+		for _, cidr := range blackholes {
+			routes = append(routes, map[string]string{"destination": cidr, "target": "blackhole"})
+		}
+		return c.print(http.MethodPost, "/v1/route-tables", map[string]any{"id": pos[0], "vpc_id": *vpc, "routes": routes})
+	case "update":
+		fs := flag.NewFlagSet("route-table update", flag.ContinueOnError)
+		var blackholes stringList
+		fs.Var(&blackholes, "blackhole", "blackhole destination CIDR (repeatable)")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: fabricctl route-table update <id> [--blackhole CIDR]...")
+		}
+		routes := make([]map[string]string, 0, len(blackholes))
+		for _, cidr := range blackholes {
+			routes = append(routes, map[string]string{"destination": cidr, "target": "blackhole"})
+		}
+		return c.print(http.MethodPut, "/v1/route-tables/"+pos[0], map[string]any{"routes": routes})
+	default:
+		return fmt.Errorf("unknown route-table action %q", action)
 	}
 }
 
@@ -243,14 +410,19 @@ func runSubnet(c *client, action string, args []string) error {
 		vpc := fs.String("vpc", "", "VPC id")
 		cidr := fs.String("cidr", "", "IPv4 CIDR")
 		name := fs.String("name", "", "display name")
+		rt := fs.String("route-table", "", "route table id (defaults to the VPC main table)")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
 		if len(pos) != 1 || *vpc == "" || *cidr == "" {
-			return fmt.Errorf("usage: fabricctl subnet create <id> --vpc <vpc> --cidr <cidr> [--name NAME]")
+			return fmt.Errorf("usage: fabricctl subnet create <id> --vpc <vpc> --cidr <cidr> [--name NAME] [--route-table ID]")
 		}
-		return c.print(http.MethodPost, "/v1/subnets", map[string]any{"id": pos[0], "vpc_id": *vpc, "cidr": *cidr, "name": *name})
+		body := map[string]any{"id": pos[0], "vpc_id": *vpc, "cidr": *cidr, "name": *name}
+		if *rt != "" {
+			body["route_table_id"] = *rt
+		}
+		return c.print(http.MethodPost, "/v1/subnets", body)
 	case "delete":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: fabricctl subnet delete <id>")
@@ -279,19 +451,28 @@ func runPort(c *client, action string, args []string) error {
 		typ := fs.String("type", "netns", "binding type: netns or kvm")
 		netns := fs.String("netns", "", "network namespace name for type=netns")
 		name := fs.String("name", "", "display name")
+		sgs := fs.String("sg", "", "comma-separated security group ids")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
 		if len(pos) != 1 || *subnet == "" || *node == "" {
-			return fmt.Errorf("usage: fabricctl port create <id> --subnet <subnet> --node <node> [--ip IP] [--mac MAC] [--type netns|kvm] [--netns NAME]")
+			return fmt.Errorf("usage: fabricctl port create <id> --subnet <subnet> --node <node> [--ip IP] [--mac MAC] [--type netns|kvm] [--netns NAME] [--sg SG1,SG2]")
 		}
 		binding := map[string]any{"type": *typ, "node": *node}
 		if *netns != "" {
 			binding["netns"] = *netns
 		}
+		var sgIDs []string
+		if strings.TrimSpace(*sgs) != "" {
+			for _, s := range strings.Split(*sgs, ",") {
+				if s = strings.TrimSpace(s); s != "" {
+					sgIDs = append(sgIDs, s)
+				}
+			}
+		}
 		return c.print(http.MethodPost, "/v1/ports", map[string]any{
-			"id": pos[0], "name": *name, "subnet_id": *subnet, "ip": *ip, "mac": *mac, "binding": binding,
+			"id": pos[0], "name": *name, "subnet_id": *subnet, "ip": *ip, "mac": *mac, "binding": binding, "security_groups": sgIDs,
 		})
 	default:
 		return fmt.Errorf("unknown port action %q", action)

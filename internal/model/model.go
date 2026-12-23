@@ -7,34 +7,41 @@ const (
 	// 1500-byte MTU: 1500 - 20 (outer IPv4) - 8 (outer UDP) - 8 (VXLAN) - 14 (inner Ethernet).
 	DefaultMTU = 1450
 
-	// FirstVNI and FirstTapID reserve ranges owned by arca-fabric.
+	// Reserved ranges owned by arca-fabric in VPP.
 	FirstVNI   = 10000
+	FirstVRF   = 1000
 	FirstTapID = 1000
 )
 
 type State struct {
-	SchemaVersion int                `json:"schema_version"`
-	Revision      int64              `json:"revision"`
-	NextVNI       int                `json:"next_vni"`
-	NextTapID     int                `json:"next_tap_id"`
-	Nodes         map[string]*Node   `json:"nodes"`
-	Tenants       map[string]*Tenant `json:"tenants"`
-	VPCs          map[string]*VPC    `json:"vpcs"`
-	Subnets       map[string]*Subnet `json:"subnets"`
-	Ports         map[string]*Port   `json:"ports"`
+	SchemaVersion  int                       `json:"schema_version"`
+	Revision       int64                     `json:"revision"`
+	NextVNI        int                       `json:"next_vni"`
+	NextVRF        int                       `json:"next_vrf"`
+	NextTapID      int                       `json:"next_tap_id"`
+	Nodes          map[string]*Node          `json:"nodes"`
+	Tenants        map[string]*Tenant        `json:"tenants"`
+	VPCs           map[string]*VPC           `json:"vpcs"`
+	Subnets        map[string]*Subnet        `json:"subnets"`
+	Ports          map[string]*Port          `json:"ports"`
+	SecurityGroups map[string]*SecurityGroup `json:"security_groups"`
+	RouteTables    map[string]*RouteTable    `json:"route_tables"`
 }
 
 func NewState() *State {
 	return &State{
-		SchemaVersion: 1,
-		Revision:      1,
-		NextVNI:       FirstVNI,
-		NextTapID:     FirstTapID,
-		Nodes:         map[string]*Node{},
-		Tenants:       map[string]*Tenant{},
-		VPCs:          map[string]*VPC{},
-		Subnets:       map[string]*Subnet{},
-		Ports:         map[string]*Port{},
+		SchemaVersion:  1,
+		Revision:       1,
+		NextVNI:        FirstVNI,
+		NextVRF:        FirstVRF,
+		NextTapID:      FirstTapID,
+		Nodes:          map[string]*Node{},
+		Tenants:        map[string]*Tenant{},
+		VPCs:           map[string]*VPC{},
+		Subnets:        map[string]*Subnet{},
+		Ports:          map[string]*Port{},
+		SecurityGroups: map[string]*SecurityGroup{},
+		RouteTables:    map[string]*RouteTable{},
 	}
 }
 
@@ -55,20 +62,23 @@ type Tenant struct {
 }
 
 type VPC struct {
-	ID        string    `json:"id"`
-	TenantID  string    `json:"tenant_id"`
-	Name      string    `json:"name"`
-	CIDR      string    `json:"cidr"`
-	CreatedAt time.Time `json:"created_at"`
+	ID           string    `json:"id"`
+	TenantID     string    `json:"tenant_id"`
+	Name         string    `json:"name"`
+	CIDR         string    `json:"cidr"`
+	VRFID        int       `json:"vrf_id"`
+	RouteTableID string    `json:"route_table_id"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 type Subnet struct {
-	ID        string    `json:"id"`
-	VPCID     string    `json:"vpc_id"`
-	Name      string    `json:"name"`
-	CIDR      string    `json:"cidr"`
-	VNI       int       `json:"vni"`
-	CreatedAt time.Time `json:"created_at"`
+	ID           string    `json:"id"`
+	VPCID        string    `json:"vpc_id"`
+	Name         string    `json:"name"`
+	CIDR         string    `json:"cidr"`
+	VNI          int       `json:"vni"`
+	RouteTableID string    `json:"route_table_id"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 type Binding struct {
@@ -80,15 +90,45 @@ type Binding struct {
 }
 
 type Port struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	TenantID         string    `json:"tenant_id"`
+	VPCID            string    `json:"vpc_id"`
+	SubnetID         string    `json:"subnet_id"`
+	IP               string    `json:"ip"`
+	MAC              string    `json:"mac"`
+	TapID            int       `json:"tap_id"`
+	SecurityGroupIDs []string  `json:"security_group_ids,omitempty"`
+	Binding          Binding   `json:"binding"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+type SGRule struct {
+	Protocol string `json:"protocol"`
+	CIDR     string `json:"cidr"`
+	FromPort int    `json:"from_port,omitempty"`
+	ToPort   int    `json:"to_port,omitempty"`
+}
+
+type SecurityGroup struct {
 	ID        string    `json:"id"`
-	Name      string    `json:"name"`
 	TenantID  string    `json:"tenant_id"`
 	VPCID     string    `json:"vpc_id"`
-	SubnetID  string    `json:"subnet_id"`
-	IP        string    `json:"ip"`
-	MAC       string    `json:"mac"`
-	TapID     int       `json:"tap_id"`
-	Binding   Binding   `json:"binding"`
+	Name      string    `json:"name"`
+	Ingress   []SGRule  `json:"ingress"`
+	Egress    []SGRule  `json:"egress"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Route struct {
+	Destination string `json:"destination"`
+	Target      string `json:"target"`
+}
+
+type RouteTable struct {
+	ID        string    `json:"id"`
+	VPCID     string    `json:"vpc_id"`
+	Routes    []Route   `json:"routes"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -96,6 +136,7 @@ type NodeDesired struct {
 	Revision int64           `json:"revision"`
 	Node     string          `json:"node"`
 	Underlay UnderlayDesired `json:"underlay"`
+	VPCs     []VPCDesired    `json:"vpcs"`
 	Subnets  []SubnetDesired `json:"subnets"`
 	Ports    []PortDesired   `json:"ports"`
 }
@@ -107,28 +148,44 @@ type UnderlayDesired struct {
 	Peers     []string `json:"peers"`
 }
 
+type VPCDesired struct {
+	ID    string `json:"id"`
+	VRFID int    `json:"vrf_id"`
+}
+
 type SubnetDesired struct {
-	ID    string   `json:"id"`
-	VPCID string   `json:"vpc_id"`
-	VNI   int      `json:"vni"`
-	MTU   int      `json:"mtu"`
-	Peers []string `json:"peers"`
+	ID         string   `json:"id"`
+	VPCID      string   `json:"vpc_id"`
+	VRFID      int      `json:"vrf_id"`
+	VNI        int      `json:"vni"`
+	MTU        int      `json:"mtu"`
+	PrefixLen  int      `json:"prefix_len"`
+	Gateway    string   `json:"gateway"`
+	GatewayMAC string   `json:"gateway_mac"`
+	Blackholes []string `json:"blackholes,omitempty"`
+	Peers      []string `json:"peers"`
 }
 
 type PortDesired struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	VPCID       string `json:"vpc_id"`
-	SubnetID    string `json:"subnet_id"`
-	VNI         int    `json:"vni"`
-	IP          string `json:"ip"`
-	PrefixLen   int    `json:"prefix_len"`
-	MAC         string `json:"mac"`
-	TapID       int    `json:"tap_id"`
-	TapName     string `json:"tap_name"`
-	NetNS       string `json:"netns,omitempty"`
-	BindingType string `json:"binding_type"`
-	MTU         int    `json:"mtu"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	VPCID       string   `json:"vpc_id"`
+	SubnetID    string   `json:"subnet_id"`
+	VNI         int      `json:"vni"`
+	IP          string   `json:"ip"`
+	PrefixLen   int      `json:"prefix_len"`
+	MAC         string   `json:"mac"`
+	Gateway     string   `json:"gateway"`
+	GatewayMAC  string   `json:"gateway_mac"`
+	TapID       int      `json:"tap_id"`
+	TapName     string   `json:"tap_name"`
+	NetNS       string   `json:"netns,omitempty"`
+	BindingType string   `json:"binding_type"`
+	MTU         int      `json:"mtu"`
+	EnforceSG   bool     `json:"enforce_sg"`
+	Ingress     []SGRule `json:"ingress,omitempty"`
+	Egress      []SGRule `json:"egress,omitempty"`
+	Blackholes  []string `json:"blackholes,omitempty"`
 }
 
 type NodeStatus struct {

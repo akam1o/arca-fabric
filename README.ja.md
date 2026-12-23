@@ -6,19 +6,22 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 全体計画は [ROADMAP.ja.md](ROADMAP.ja.md) を参照してください。
 
-## 現在の状態: v0.1 ラボ MVP
+## 現在の状態: v0.2 ラボ
 
-現在はロードマップの最初のマイルストーンを実装しています。
+ロードマップの最初の 2 マイルストーンを実装しています。
 
-- バージョン付き JSON ステートストア、IPAM、VNI 割り当て、HTTP API を備えたコントローラ
+- バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
 - ノードごとの目標状態を FD.io VPP に反映するエージェント
 - Compute 間の静的 VXLAN トンネル。Subnet ごとに 1 つのブリッジドメインと VNI を割り当て
+- 分散ルーティング: 各 Compute が VPC 用 VRF と稼働 Subnet ごとのゲートウェイ BVI を持ち、外部ルータなしで Subnet 間通信が可能
+- VPP ACL の `permit+reflect` を使った、Port TAP 単位のステートフル Security Group
+- `local` と `blackhole` を扱う Subnet ごとの Route Table
+- VNI／ブリッジドメインと VPC VRF で分離された、異なる VPC 間での IPv4 CIDR 重複
 - `netns`（ラボ用エンドポイント）と `kvm`（QEMU 用ホスト TAP）を扱う共通 `Port` モデル
-- VNI／ブリッジドメインで分離された、異なる VPC 間での IPv4 CIDR 重複
 - `fabricctl` CLI と systemd ユニット
-- Debian 13 の 2 VM、VPP 26.10 で検証済み。ノード間通信、テナント分離、MTU 1450、Port 削除、VPP 再起動後の自動復旧を確認しています。詳細は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
+- Debian 13 の 2 VM、VPP 26.10 で検証済み。v0.1 の通信・分離・復旧に加え、Subnet 間ルーティング、ステートフルな許可・拒否・戻り通信、Security Group 更新、Route Table の blackhole、VRF 分離を確認しています。詳細は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
 
-v0.1 のエージェントはまだ FRR と BGP EVPN を使用しません。Subnet 間ルーティング、Security Group、Floating IP、VPC Peering、Kubernetes CNI は今後のマイルストーンです。
+エージェントはまだ FRR と BGP EVPN を使用しません。Floating IP、外部ゲートウェイ、VPC Peering、Kubernetes CNI は今後のマイルストーンです。
 
 ## アーキテクチャ
 
@@ -38,10 +41,12 @@ v0.1 のエージェントはまだ FRR と BGP EVPN を使用しません。Sub
   テナント TAP / netns または KVM TAP
 ```
 
-- Subnet ごとに一意の VNI と VPP ブリッジドメインを割り当てます。
-- Compute は、同じ Subnet に Port を持つ他ノードに対してだけ VXLAN トンネルを作成します。
+- VPC ごとに VPP の VRF テーブルを割り当てます。Subnet ごとに一意の VNI、VPP ブリッジドメイン、分散ゲートウェイとして使うループバック BVI を作成します。
+- ある VPC に Port を持つ Compute は、その VPC の VRF と、稼働する全 Subnet のゲートウェイ BVI を作成します。VXLAN トンネルはその VPC に参加する全ノード間に張ります。
 - Port は VPP TAP インターフェースとして作成します。`netns` は専用ネットワーク名前空間内で設定し、`kvm` はホスト名前空間に残して QEMU に渡します。
-- エージェントは予約範囲の VPP オブジェクトを管理します。TAP ID は 1000 以降、ブリッジドメイン／VNI は 10000 以降、netns 名は `fabric-` で始まります。
+- Security Group はステートフルな VPP ACL に変換します。Egress ルールは TAP input、Ingress ルールは TAP output に適用し、一致しない通信は拒否します。
+- Route Table は Subnet ごとに持ちます。`blackhole` ルートは許可ルールより先に TAP input の拒否ルールへ変換します。`local` ルートは VPC CIDR を表します。
+- エージェントは予約範囲の VPP オブジェクトを管理します。TAP ID は 1000 以降、VRF テーブルは 1000 以降、ブリッジドメイン／VNI とゲートウェイループバックは 10000 以降、netns 名は `fabric-` で始まります。
 
 ## ビルドとテスト
 
@@ -125,6 +130,34 @@ qemu-system-x86_64 ... \
 
 ゲスト NIC には Port の MAC アドレスを設定し、ゲストの MTU を 1450 に設定してください。
 
+## ルーティング、Security Group、Route Table
+
+```bash
+export FABRIC_TOKEN=change-me
+F="fabricctl --server http://127.0.0.1:8080"
+
+# 同じ VPC の 2 つの Subnet は分散ゲートウェイでルーティングされます。
+$F subnet create web --vpc vpc-a --cidr 10.0.1.0/24
+$F subnet create db  --vpc vpc-a --cidr 10.0.2.0/24
+
+# ステートフル Security Group: 受信は HTTP/ICMP、送信はすべて許可。
+$F security-group create web-sg --tenant t1 --vpc vpc-a \
+  --ingress "icmp:0:0.0.0.0/0,tcp:80:0.0.0.0/0" \
+  --egress "all:0:0.0.0.0/0"
+
+$F port create vm-web --subnet web --node node1 --type netns --sg web-sg
+$F port create vm-db  --subnet db  --node node2 --type netns
+
+# Security Group の Ingress/Egress ルールを全体置換。
+$F security-group update web-sg --ingress "tcp:80:0.0.0.0/0" --egress "all:0:0.0.0.0/0"
+
+# blackhole を持つ Route Table を Subnet に割り当て。
+$F route-table create rt-block --vpc vpc-a --blackhole 10.0.9.0/24
+$F subnet create restricted --vpc vpc-a --cidr 10.0.3.0/24 --route-table rt-block
+```
+
+CLI のルール形式は `protocol:port[-port]:cidr` のカンマ区切りです。プロトコルは `tcp`、`udp`、`icmp`、`all`、TCP/UDP のポート `0` は全ポートを意味します。Security Group の更新は全ルールの置換です。Security Group を付けない Port は v0.1 と同じく全通信を許可します。
+
 ## API
 
 トークンを設定した場合、`/healthz` 以外のエンドポイントは `Authorization: Bearer <token>` が必要です。
@@ -138,22 +171,27 @@ qemu-system-x86_64 ... \
 | POST/GET | `/v1/tenants` | テナント |
 | POST/GET, DELETE | `/v1/vpcs`, `/v1/vpcs/{id}` | VPC |
 | POST/GET, DELETE | `/v1/subnets`, `/v1/subnets/{id}` | Subnet と VNI 割り当て |
-| POST/GET, DELETE | `/v1/ports`, `/v1/ports/{id}` | Port と IPAM |
+| POST/GET, DELETE | `/v1/ports`, `/v1/ports/{id}` | Port、IPAM、Security Group の関連付け |
+| POST/GET, PUT, DELETE | `/v1/security-groups`, `/v1/security-groups/{id}` | ステートフル Security Group |
+| POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Subnet ごとの local／blackhole Route Table |
 | GET | `/v1/state` | コントローラの全状態 |
 
 ## E2E ラボ検証
 
-`scripts/e2e.sh` は CIDR が重複する 2 つの VPC と 2 ノード上の Port を作成し、通信、分離、MTU、削除、再作成、VPP 再起動後の復旧を確認します。リソース ID にプロセス ID を含め、終了時に削除するため繰り返し実行できます。
+`scripts/e2e.sh` は両マイルストーンを確認します。Phase 1 は CIDR が重複する 2 つの VPC を作成し、同一 Subnet の通信、分離、MTU、削除、再作成、VPP 再起動後の復旧を確認します。Phase 2 は Subnet 間ルーティング、ステートフル Security Group（許可・拒否・戻り通信・ルール更新）、Subnet ごとの blackhole Route Table、同一 CIDR を持つ VPC の VRF 分離を確認します。リソース ID にプロセス ID を含め、終了時に削除するため繰り返し実行できます。
 
 ```bash
 FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 ```
 
-## 既知の制限（v0.1）
+## 既知の制限（v0.2）
 
-- IPv4 のみ。Subnet 間ルーティング、Route Table、Security Group は未実装です。
+- IPv4 のみ。外部ゲートウェイ、Floating IP、VPC Peering、Kubernetes CNI は未実装です。
 - Subnet ごとの静的な VXLAN フルメッシュです。FRR／BGP EVPN は未導入です。
-- 目標状態が変わるたびに、そのノードの管理対象 VPP オブジェクトをすべて再作成するため、既存通信が一時的に中断することがあります。
+- ゲートウェイ IP は Subnet 内で共通ですが、ゲートウェイ MAC は L2 VXLAN の MAC 移動によるドロップを避けるためノードごとに異なります。Anycast ゲートウェイ MAC は今後対応します。
+- 目標状態が変わるたびに、そのノードの管理対象 VPP オブジェクトを再作成するため通信が一時的に中断します。既存の `netns` は保持するため、ポリシー更新でテナントプロセスは停止しません。
+- Route Table のターゲットは `local` と `blackhole` のみです。blackhole は Subnet 専用 VRF ではなく Port TAP の input ACL で適用します。
+- Security Group の更新時に VPP ACL セッションをクリアするため、新規接続には新ルールが適用され、既存接続は中断される場合があります。
 - コントローラの永続化は単一 JSON ファイルです。HA とデータベース対応は今後です。
 - KVM バインディングはホスト TAP を作成しますが、QEMU の起動・停止は手動管理です。
 - 管理 API は単一の共有トークンで、テナント単位の認可は未実装です。

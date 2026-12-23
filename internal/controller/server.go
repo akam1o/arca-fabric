@@ -49,6 +49,16 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /v1/ports", s.handleListPorts)
 	s.Mux.HandleFunc("DELETE /v1/ports/{id}", s.handleDeletePort)
 
+	s.Mux.HandleFunc("POST /v1/security-groups", s.handleCreateSecurityGroup)
+	s.Mux.HandleFunc("GET /v1/security-groups", s.handleListSecurityGroups)
+	s.Mux.HandleFunc("PUT /v1/security-groups/{id}", s.handleUpdateSecurityGroup)
+	s.Mux.HandleFunc("DELETE /v1/security-groups/{id}", s.handleDeleteSecurityGroup)
+
+	s.Mux.HandleFunc("POST /v1/route-tables", s.handleCreateRouteTable)
+	s.Mux.HandleFunc("GET /v1/route-tables", s.handleListRouteTables)
+	s.Mux.HandleFunc("PUT /v1/route-tables/{id}", s.handleUpdateRouteTable)
+	s.Mux.HandleFunc("DELETE /v1/route-tables/{id}", s.handleDeleteRouteTable)
+
 	s.Mux.HandleFunc("GET /v1/state", s.handleState)
 }
 
@@ -234,10 +244,11 @@ func (s *Server) handleDeleteVPC(w http.ResponseWriter, r *http.Request) {
 }
 
 type createSubnetReq struct {
-	ID    string `json:"id"`
-	VPCID string `json:"vpc_id"`
-	Name  string `json:"name"`
-	CIDR  string `json:"cidr"`
+	ID           string `json:"id"`
+	VPCID        string `json:"vpc_id"`
+	Name         string `json:"name"`
+	CIDR         string `json:"cidr"`
+	RouteTableID string `json:"route_table_id,omitempty"`
 }
 
 func (s *Server) handleCreateSubnet(w http.ResponseWriter, r *http.Request) {
@@ -249,7 +260,7 @@ func (s *Server) handleCreateSubnet(w http.ResponseWriter, r *http.Request) {
 	var out *model.Subnet
 	err := s.Store.Update(func(st *model.State) error {
 		var err error
-		out, err = CreateSubnet(st, req.ID, req.VPCID, req.Name, req.CIDR)
+		out, err = CreateSubnetWithRouteTable(st, req.ID, req.VPCID, req.Name, req.CIDR, req.RouteTableID)
 		return err
 	})
 	if err != nil {
@@ -317,6 +328,145 @@ func (s *Server) handleListPorts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeletePort(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.Store.Update(func(st *model.State) error { return DeletePort(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type securityGroupReq struct {
+	ID       string         `json:"id"`
+	TenantID string         `json:"tenant_id"`
+	VPCID    string         `json:"vpc_id"`
+	Name     string         `json:"name"`
+	Ingress  []model.SGRule `json:"ingress"`
+	Egress   []model.SGRule `json:"egress"`
+}
+
+func (s *Server) handleCreateSecurityGroup(w http.ResponseWriter, r *http.Request) {
+	var req securityGroupReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.SecurityGroup
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreateSecurityGroup(st, req.ID, req.TenantID, req.VPCID, req.Name, req.Ingress, req.Egress)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListSecurityGroups(w http.ResponseWriter, r *http.Request) {
+	var out []*model.SecurityGroup
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.SecurityGroup, 0, len(st.SecurityGroups))
+		for _, sg := range st.SecurityGroups {
+			out = append(out, sg)
+		}
+		return nil
+	})
+	sortBy(out, func(a, b *model.SecurityGroup) bool { return a.ID < b.ID })
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleUpdateSecurityGroup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req securityGroupReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.SecurityGroup
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = UpdateSecurityGroup(st, id, req.Ingress, req.Egress)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteSecurityGroup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeleteSecurityGroup(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type routeTableReq struct {
+	ID     string        `json:"id"`
+	VPCID  string        `json:"vpc_id"`
+	Routes []model.Route `json:"routes"`
+}
+
+func (s *Server) handleCreateRouteTable(w http.ResponseWriter, r *http.Request) {
+	var req routeTableReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.RouteTable
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreateRouteTable(st, req.ID, req.VPCID, req.Routes)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListRouteTables(w http.ResponseWriter, r *http.Request) {
+	var out []*model.RouteTable
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.RouteTable, 0, len(st.RouteTables))
+		for _, rt := range st.RouteTables {
+			out = append(out, rt)
+		}
+		return nil
+	})
+	sortBy(out, func(a, b *model.RouteTable) bool { return a.ID < b.ID })
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleUpdateRouteTable(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req routeTableReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.RouteTable
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = UpdateRouteTable(st, id, req.Routes)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteRouteTable(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeleteRouteTable(st, id) })
 	if err != nil {
 		writeServiceError(w, err)
 		return

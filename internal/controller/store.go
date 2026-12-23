@@ -52,14 +52,63 @@ func OpenStore(path string) (*Store, error) {
 	if st.Ports == nil {
 		st.Ports = map[string]*model.Port{}
 	}
+	if st.SecurityGroups == nil {
+		st.SecurityGroups = map[string]*model.SecurityGroup{}
+	}
+	if st.RouteTables == nil {
+		st.RouteTables = map[string]*model.RouteTable{}
+	}
 	if st.NextVNI < model.FirstVNI {
 		st.NextVNI = model.FirstVNI
+	}
+	if st.NextVRF < model.FirstVRF {
+		st.NextVRF = model.FirstVRF
 	}
 	if st.NextTapID < model.FirstTapID {
 		st.NextTapID = model.FirstTapID
 	}
+	migrated := migrateV0_1(&st)
 	s.state = &st
+	if migrated {
+		if err := s.persist(s.state); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+// migrateV0_1 adds v0.2 fields (VRF and main route table) to state written by v0.1.
+func migrateV0_1(st *model.State) bool {
+	changed := false
+	for _, v := range st.VPCs {
+		if v.VRFID == 0 {
+			v.VRFID = st.NextVRF
+			st.NextVRF++
+			changed = true
+		}
+		if v.RouteTableID == "" {
+			id := "rt-" + v.ID
+			v.RouteTableID = id
+			if _, ok := st.RouteTables[id]; !ok {
+				st.RouteTables[id] = &model.RouteTable{
+					ID:        id,
+					VPCID:     v.ID,
+					Routes:    []model.Route{{Destination: v.CIDR, Target: "local"}},
+					CreatedAt: v.CreatedAt,
+				}
+			}
+			changed = true
+		}
+	}
+	for _, sn := range st.Subnets {
+		if sn.RouteTableID == "" {
+			if v := st.VPCs[sn.VPCID]; v != nil {
+				sn.RouteTableID = v.RouteTableID
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 func (s *Store) View(fn func(*model.State) error) error {
@@ -167,6 +216,12 @@ func cloneState(st *model.State) (*model.State, error) {
 	}
 	if out.Ports == nil {
 		out.Ports = map[string]*model.Port{}
+	}
+	if out.SecurityGroups == nil {
+		out.SecurityGroups = map[string]*model.SecurityGroup{}
+	}
+	if out.RouteTables == nil {
+		out.RouteTables = map[string]*model.RouteTable{}
 	}
 	return &out, nil
 }

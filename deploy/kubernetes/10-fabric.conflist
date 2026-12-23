@@ -1,0 +1,12 @@
+{
+  "cniVersion": "1.0.0",
+  "name": "fabric",
+  "plugins": [
+    {
+      "type": "fabric-cni",
+      "controller": "http://192.168.1.37:8080",
+      "token": "change-me",
+      "subnet": "sub-a"
+    }
+  ]
+}

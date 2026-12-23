@@ -222,6 +222,13 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - 外側ホスト `10.99.0.1` から `10.99.0.101` へ ping が成功しました（2/2）。
 - `fip1` を削除すると静的マッピングが撤去され、`10.99.0.101` へ到達できなくなりました。
 
+## Terraform Provider スライス
+
+- `terraform-provider-arca/` から Provider をビルドし、Terraform 1.9.8 の `dev_overrides` で読み込みました。
+- `terraform apply` で `arca_vpc`（`tf-vpc`、`10.43.0.0/16`）、`arca_subnet`（`tf-sub`）、`arca_port`（node3 の `tf-port`）、`arca_security_group`（`tf-sg`）を作成しました。
+- 2 回目の `terraform plan -detailed-exitcode` は差分なし（exit 0）でした。
+- `terraform destroy` で 4 リソースを削除し、コントローラから Terraform 作成の VPC／Subnet／Port／SG が消えたことを確認しました。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

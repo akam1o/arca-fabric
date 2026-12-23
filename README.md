@@ -15,6 +15,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - `fabric-router-agent` runs on the `arca-router` VM, reads `/v1/router/desired`, renders the full router configuration, and applies it through `arca` candidate validation and commit (`restore configuration` + `commit check` + `commit`).
 - VPC peering with bilateral approval (`pending` -> `active`), overlapping-CIDR rejection, explicit peering routes in the VPC main route table, and non-transitive forwarding across VPC VRFs.
 - Floating IPs (1:1 static NAT) applied by `fabric-router-agent` as VPP NAT44 static mappings on the arca-router outside interface.
+- Terraform provider `terraform-provider-arca` for VPCs, subnets, ports, security groups, route tables, peerings, and floating IPs.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
@@ -266,6 +267,51 @@ $F route-table update rt-vpc-b --route 10.41.0.0/16=local --route 10.0.0.0/16=pe
 ```
 
 Overlapping VPC CIDRs are rejected. Routes are installed in each VPC VRF via the peer VPC's gateway BVI (`next-hop-table`). Only explicitly routed peer VPCs are reachable, so peering is non-transitive (A–B and B–C does not make A–C reachable).
+
+## Terraform provider
+
+The provider lives in `terraform-provider-arca/` as a separate Go module:
+
+```bash
+cd terraform-provider-arca
+go build -o terraform-provider-arca .
+```
+
+Example configuration:
+
+```hcl
+terraform {
+  required_providers {
+    arca = { source = "akam1o/arca" }
+  }
+}
+
+provider "arca" {
+  controller = "http://127.0.0.1:8080"
+  token      = "change-me"
+}
+
+resource "arca_vpc" "app" {
+  name      = "vpc-a"
+  tenant_id = "t1"
+  cidr      = "10.40.0.0/16"
+}
+
+resource "arca_subnet" "web" {
+  name   = "sub-a"
+  vpc_id = arca_vpc.app.name
+  cidr   = "10.40.1.0/24"
+}
+
+resource "arca_port" "vm" {
+  name      = "vm-a1"
+  subnet_id = arca_subnet.web.name
+  node      = "node1"
+  type      = "netns"
+}
+```
+
+Resources: `arca_vpc`, `arca_subnet`, `arca_port`, `arca_security_group`, `arca_route_table`, `arca_peering`, `arca_floating_ip`. Terraform's reserved `id` attribute is represented by the resource argument `name`.
 
 ## API
 

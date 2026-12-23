@@ -15,6 +15,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - `fabric-router-agent` が arca-router VM 上で `/v1/router/desired` を読み、ルータの全設定を生成し、`arca` の候補検証とコミット（`restore configuration` + `commit check` + `commit`）で適用します。
 - VPC Peering（双方承認 `pending` → `active`、CIDR 重複拒否、VPC メイン Route Table への明示ルート、非推移フォワーディング）。
 - Floating IP（1:1 静的 NAT）。`fabric-router-agent` が arca-router の外側インターフェースに VPP NAT44 静的マッピングを登録・削除します。
+- Terraform Provider `terraform-provider-arca`（VPC、Subnet、Port、Security Group、Route Table、Peering、Floating IP）。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
@@ -266,6 +267,51 @@ $F route-table update rt-vpc-b --route 10.41.0.0/16=local --route 10.0.0.0/16=pe
 ```
 
 CIDR が重複する VPC の Peering は拒否されます。ルートは対向 VPC のゲートウェイ BVI を `next-hop-table` に指定して各 VPC VRF に登録されます。明示的にルートした対向 VPC のみ到達可能なため、Peering は非推移です（A–B、B–C でも A–C は到達不可）。
+
+## Terraform Provider
+
+Provider は `terraform-provider-arca/` に独立した Go モジュールとしてあります。
+
+```bash
+cd terraform-provider-arca
+go build -o terraform-provider-arca .
+```
+
+設定例:
+
+```hcl
+terraform {
+  required_providers {
+    arca = { source = "akam1o/arca" }
+  }
+}
+
+provider "arca" {
+  controller = "http://127.0.0.1:8080"
+  token      = "change-me"
+}
+
+resource "arca_vpc" "app" {
+  name      = "vpc-a"
+  tenant_id = "t1"
+  cidr      = "10.40.0.0/16"
+}
+
+resource "arca_subnet" "web" {
+  name   = "sub-a"
+  vpc_id = arca_vpc.app.name
+  cidr   = "10.40.1.0/24"
+}
+
+resource "arca_port" "vm" {
+  name      = "vm-a1"
+  subnet_id = arca_subnet.web.name
+  node      = "node1"
+  type      = "netns"
+}
+```
+
+リソース: `arca_vpc`、`arca_subnet`、`arca_port`、`arca_security_group`、`arca_route_table`、`arca_peering`、`arca_floating_ip`。Terraform 予約語の `id` はリソース引数 `name` で指定します。
 
 ## API
 

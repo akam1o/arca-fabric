@@ -222,6 +222,13 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - Outside host `10.99.0.1` pinged `10.99.0.101` successfully (2/2).
 - Deleting `fip1` removed the static mapping and `10.99.0.101` became unreachable.
 
+## Terraform provider slice
+
+- Built `terraform-provider-arca` from `terraform-provider-arca/` and loaded it with Terraform 1.9.8 using `dev_overrides`.
+- `terraform apply` created `arca_vpc` (`tf-vpc`, `10.43.0.0/16`), `arca_subnet` (`tf-sub`), `arca_port` (`tf-port` on node3), and `arca_security_group` (`tf-sg`).
+- A second `terraform plan -detailed-exitcode` reported no changes (exit 0).
+- `terraform destroy` removed all four resources; the controller no longer had the Terraform-created VPC/subnet/port/SG.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

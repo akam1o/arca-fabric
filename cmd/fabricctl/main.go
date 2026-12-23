@@ -127,8 +127,28 @@ func run(c *client, resource, action string, args []string) error {
 		return runRouteTable(c, action, args)
 	case "gateway":
 		return runGateway(c, action, args)
+	case "evpn":
+		return runEVPN(c, action, args)
 	default:
 		return fmt.Errorf("unknown resource %q", resource)
+	}
+}
+
+func runEVPN(c *client, action string, args []string) error {
+	switch action {
+	case "show":
+		return c.print(http.MethodGet, "/v1/evpn", nil)
+	case "enable":
+		fs := flag.NewFlagSet("evpn enable", flag.ContinueOnError)
+		asn := fs.Int("asn", 65000, "BGP autonomous system number")
+		if _, err := parseFlexible(fs, args); err != nil {
+			return err
+		}
+		return c.print(http.MethodPut, "/v1/evpn", map[string]any{"enabled": true, "asn": *asn})
+	case "disable":
+		return c.print(http.MethodPut, "/v1/evpn", map[string]any{"enabled": false})
+	default:
+		return fmt.Errorf("unknown evpn action %q", action)
 	}
 }
 
@@ -361,15 +381,31 @@ func runNode(c *client, action string, args []string) error {
 	case "add":
 		fs := flag.NewFlagSet("node add", flag.ContinueOnError)
 		ip := fs.String("ip", "", "underlay IP")
+		mgmt := fs.String("management-ip", "", "management IP for BGP EVPN peering")
 		prefix := fs.Int("prefix", 30, "underlay prefix length")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
 		if len(pos) != 1 || *ip == "" {
-			return fmt.Errorf("usage: fabricctl node add <name> --ip <ip> [--prefix 30]")
+			return fmt.Errorf("usage: fabricctl node add <name> --ip <ip> [--management-ip IP] [--prefix 30]")
 		}
-		return c.print(http.MethodPost, "/v1/nodes", map[string]any{"name": pos[0], "underlay_ip": *ip, "prefix_len": *prefix})
+		body := map[string]any{"name": pos[0], "underlay_ip": *ip, "prefix_len": *prefix}
+		if *mgmt != "" {
+			body["management_ip"] = *mgmt
+		}
+		return c.print(http.MethodPost, "/v1/nodes", body)
+	case "update":
+		fs := flag.NewFlagSet("node update", flag.ContinueOnError)
+		mgmt := fs.String("management-ip", "", "management IP for BGP EVPN peering")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 || *mgmt == "" {
+			return fmt.Errorf("usage: fabricctl node update <name> --management-ip <ip>")
+		}
+		return c.print(http.MethodPut, "/v1/nodes/"+pos[0], map[string]any{"management_ip": *mgmt})
 	case "desired":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: fabricctl node desired <name>")

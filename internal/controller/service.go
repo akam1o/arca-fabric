@@ -58,8 +58,19 @@ func gatewayMAC(nodeName string, vni int) string {
 }
 
 func CreateNode(st *model.State, name, underlayIP string, prefixLen int) (*model.Node, error) {
+	return CreateNodeWithManagement(st, name, underlayIP, "", prefixLen)
+}
+
+func CreateNodeWithManagement(st *model.State, name, underlayIP, managementIP string, prefixLen int) (*model.Node, error) {
 	if err := validateName("node", name); err != nil {
 		return nil, err
+	}
+	if managementIP != "" {
+		ip, err := netip.ParseAddr(managementIP)
+		if err != nil || !ip.Is4() {
+			return nil, fmt.Errorf("%w: invalid management IP %q", ErrInvalid, managementIP)
+		}
+		managementIP = ip.String()
 	}
 	if _, ok := st.Nodes[name]; ok {
 		return nil, fmt.Errorf("%w: node %q already exists", ErrConflict, name)
@@ -77,13 +88,39 @@ func CreateNode(st *model.State, name, underlayIP string, prefixLen int) (*model
 		}
 	}
 	n := &model.Node{
-		Name:       name,
-		UnderlayIP: ip.String(),
-		PrefixLen:  prefixLen,
-		CreatedAt:  time.Now().UTC(),
+		Name:         name,
+		UnderlayIP:   ip.String(),
+		ManagementIP: managementIP,
+		PrefixLen:    prefixLen,
+		CreatedAt:    time.Now().UTC(),
 	}
 	st.Nodes[name] = n
 	return n, nil
+}
+
+func UpdateNodeManagement(st *model.State, name, managementIP string) (*model.Node, error) {
+	n, ok := st.Nodes[name]
+	if !ok {
+		return nil, fmt.Errorf("%w: node %q", ErrNotFound, name)
+	}
+	ip, err := netip.ParseAddr(managementIP)
+	if err != nil || !ip.Is4() {
+		return nil, fmt.Errorf("%w: invalid management IP %q", ErrInvalid, managementIP)
+	}
+	n.ManagementIP = ip.String()
+	return n, nil
+}
+
+func SetEVPN(st *model.State, asn int) error {
+	if asn == 0 {
+		st.EVPN = nil
+		return nil
+	}
+	if asn < 1 || asn > 4294967295 {
+		return fmt.Errorf("%w: ASN must be 1..4294967295", ErrInvalid)
+	}
+	st.EVPN = &model.EVPNConfig{ASN: asn}
+	return nil
 }
 
 func CreateTenant(st *model.State, id, name string) (*model.Tenant, error) {
@@ -935,6 +972,30 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 	}
 	sort.Slice(subnets, func(i, j int) bool { return subnets[i].VNI < subnets[j].VNI })
 
+	var evpn *model.EVPNDesired
+	if st.EVPN != nil {
+		evpn = &model.EVPNDesired{
+			Enabled:   true,
+			ASN:       st.EVPN.ASN,
+			LocalVTEP: node.UnderlayIP,
+			RouterID:  node.ManagementIP,
+			UpdateSrc: node.ManagementIP,
+		}
+		if evpn.RouterID == "" {
+			evpn.RouterID = node.UnderlayIP
+		}
+		for _, n := range st.Nodes {
+			if n.Name == nodeName || n.ManagementIP == "" {
+				continue
+			}
+			evpn.Peers = append(evpn.Peers, model.EVPNPeer{Address: n.ManagementIP, ASN: st.EVPN.ASN})
+		}
+		sort.Slice(evpn.Peers, func(i, j int) bool { return evpn.Peers[i].Address < evpn.Peers[j].Address })
+		for _, s := range subnets {
+			evpn.VNIs = append(evpn.VNIs, s.VNI)
+		}
+	}
+
 	return &model.NodeDesired{
 		Revision: st.Revision,
 		Node:     nodeName,
@@ -943,6 +1004,7 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			PrefixLen: node.PrefixLen,
 			Peers:     peers,
 		},
+		EVPN:    evpn,
 		VPCs:    vpcs,
 		Subnets: subnets,
 		Ports:   ports,

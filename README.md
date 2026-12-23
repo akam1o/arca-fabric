@@ -6,10 +6,11 @@ arca-fabric is a self-hosted VPC control plane and VPP data plane for KVM virtua
 
 See [ROADMAP.md](ROADMAP.md) for the full plan.
 
-## Current status: v0.3 released, arca-router external gateway in progress
+## Current status: EVPN Type 3 alpha, arca-router external gateway
 
-`v0.3.0` is tagged. The repository implements the first three milestones from the roadmap plus an early external-gateway slice using `arca-router`:
+`v0.3.0` is tagged. The repository implements the first three milestones plus two additional slices:
 
+- BGP EVPN Type 3 (IMET) remote-VTEP discovery using FRR on the compute nodes. When enabled, the agent stops creating static VXLAN tunnels and creates/removes VPP VXLAN tunnels from the remote VTEPs learned through EVPN. Type 2 MAC advertisement is not implemented yet.
 - `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.
 - `fabric-router-agent` runs on the `arca-router` VM, reads `/v1/router/desired`, renders the full router configuration, and applies it through `arca` candidate validation and commit (`restore configuration` + `commit check` + `commit`).
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
@@ -179,6 +180,21 @@ Apply the example NetworkAttachmentDefinitions in `deploy/kubernetes/` (replace 
 
 The CNI plugin is also tested directly without Kubernetes by `scripts/e2e-cni.sh`.
 
+## BGP EVPN Type 3 discovery
+
+Enable EVPN after registering a management IP on each node (used for BGP peering; the underlay IP remains the VTEP address):
+
+```bash
+F="fabricctl --server http://127.0.0.1:8080"
+$F node update node1 --management-ip 192.168.1.37
+$F node update node2 --management-ip 192.168.1.38
+$F evpn enable --asn 65000
+```
+
+The agent creates a Linux dummy VXLAN helper per subnet VNI and configures FRR `bgpd` with `address-family l2vpn evpn` and `advertise-all-vni`. It polls `show evpn vni <vni> json` and reconciles VPP VXLAN tunnels to the learned remote VTEPs. When FRR stops on a node, its Type 3 routes are withdrawn and the peer removes the corresponding VPP tunnels.
+
+Disable with `fabricctl evpn disable`. This currently provides Type 3 VTEP discovery and withdrawal only; remote MACs are still learned in the VPP dataplane.
+
 ## External gateway with arca-router
 
 A VPC can be attached to an external `arca-router` through a transit subnet:
@@ -240,6 +256,7 @@ All endpoints except `/healthz` require `Authorization: Bearer <token>` when a t
 | POST/GET, PUT, DELETE | `/v1/security-groups`, `/v1/security-groups/{id}` | Stateful security groups |
 | POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Per-subnet local/blackhole route tables |
 | POST/GET, DELETE | `/v1/gateways`, `/v1/gateways/{id}` | VPC attachment to an external arca-router |
+| GET/PUT | `/v1/evpn` | Enable/disable BGP EVPN Type 3 discovery |
 | GET | `/v1/state` | Full controller state |
 
 ## E2E lab check
@@ -254,7 +271,7 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 
 - IPv4 only; no floating IP or VPC peering yet.
 - External gateway is a first slice: the Fabric controller installs the VPC default route and reserves the router transit IP, but `arca-router` configuration and the L2 handoff bridge are still applied manually in the lab.
-- Static VXLAN full-mesh per subnet; no FRR/BGP EVPN yet. `arca-router` is used for the external gateway, not yet as an EVPN route server.
+- EVPN is a Type 3 remote-VTEP discovery slice: Type 2 MAC advertisement and three-node convergence testing remain for v0.4.0. `arca-router` is used for the external gateway, not yet as an EVPN route server.
 - CNI is a secondary network through Multus; Pods still need a primary CNI for cluster networking.
 - NetworkAttachmentDefinitions are node-specific (`fabric-node1`/`fabric-node2`) because the plugin takes the Fabric node name from its config; selecting a NAD by node is manual in the lab.
 - QEMU integration uses `vhost` (vhost-user) with shared guest memory; the legacy `kvm`/TAP binding cannot be attached directly to QEMU.

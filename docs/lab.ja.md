@@ -186,6 +186,17 @@ arca-router VM（192.168.1.39、arca-router 1.7.0、VPP 26.10、FRR 10.3）
 - Gateway の削除・再作成後、router-agent のコミットで内側インターフェース／NAT44 設定が削除・復元され、Fabric エージェントがトランジット TAP を `br-fabric-ext` へ自動再接続し、Pod から `10.99.0.1` への通信が復旧しました。
 - ここでは `arca-router` をルーティングと NAT44 に使用しています。静的 VXLAN を FRR/BGP EVPN に置き換え、`arca-router` を EVPN スピーカとして使うのは v0.4 のマイルストーンです。
 
+## BGP EVPN Type 3 学習スライス
+
+- BGP ピア用に各ノードへ `management_ip`（`192.168.1.37` / `192.168.1.38`）を登録しました。VTEP アドレスはアンダーレイ IP（`10.255.0.1` / `10.255.0.2`）のままです。
+- `fabricctl evpn enable --asn 65000` により、エージェントが Linux ヘルパーデバイス（`fabric-underlay`、`fbr<VNI>`、`fvx<VNI>`、`fdm<VNI>`）を作成し、FRR `bgpd` に `address-family l2vpn evpn` と `advertise-all-vni` を設定しました。
+- FRR 10.3 が管理ネットワーク上で iBGP EVPN セッションを確立し、node1 で VNI `10032`／`10034` のリモート VTEP `10.255.0.2`、node2 でリモート VTEP `10.255.0.1` を認識しました。
+- Fabric エージェントは静的な対向設定ではなく `show evpn vni <vni> json` から VPP の VXLAN トンネルを作成しました。node1 は `vni 10032`／`10034` を `10.255.0.2` へ、node2 は両 VNI を `10.255.0.1` へ持ちました。
+- EVPN で学習したトンネル上で Pod 間通信（`10.40.1.5` → `10.40.1.4`）と arca-router ゲートウェイ経由の外部通信（`10.40.1.5` → `10.99.0.1`）が成功しました。
+- node2 で FRR を停止すると Type 3 経路が撤回され、node1 は両 VPP トンネルを削除し、Pod 間通信が失敗しました。FRR を再起動するとポーリング間隔内に両トンネルと通信が復旧しました。
+
+これは Type 3（IMET）の学習・撤回スライスです。Type 2 の MAC 広告と 3 ノードでの収束試験は v0.4.0 向けの残課題です。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

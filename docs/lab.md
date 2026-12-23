@@ -186,6 +186,17 @@ The router VM's default route on its management NIC (`eth0`) was removed for the
 - After a gateway delete/recreate, the router-agent commit removed and restored the inside interface/NAT44 configuration, and the Fabric agent reattached the transit host TAP to `br-fabric-ext` automatically; Pod access to `10.99.0.1` recovered.
 - This uses `arca-router` for routing and NAT44. Replacing static VXLAN with FRR/BGP EVPN and using `arca-router` as an EVPN speaker remains the v0.4 milestone.
 
+## BGP EVPN Type 3 discovery slice
+
+- Nodes registered `management_ip` (`192.168.1.37` / `192.168.1.38`) for BGP peering; VTEP addresses remain the underlay IPs (`10.255.0.1` / `10.255.0.2`).
+- `fabricctl evpn enable --asn 65000` made the agent create Linux helper devices (`fabric-underlay`, `fbr<VNI>`, `fvx<VNI>`, `fdm<VNI>`) and configure FRR `bgpd` with `address-family l2vpn evpn` and `advertise-all-vni`.
+- FRR 10.3 established an iBGP EVPN session over the management network and showed remote VTEPs `10.255.0.2` on node1 and `10.255.0.1` on node2 for VNIs `10032` and `10034`.
+- The Fabric agent created VPP VXLAN tunnels from `show evpn vni <vni> json` instead of static peers: node1 had `vni 10032` and `vni 10034` to `10.255.0.2`; node2 had both VNIs to `10.255.0.1`.
+- Pod-to-Pod (`10.40.1.5` to `10.40.1.4`) and Pod-to-outside (`10.40.1.5` to `10.99.0.1` through the arca-router gateway) worked with EVPN-discovered tunnels.
+- Stopping FRR on node2 withdrew its Type 3 routes; node1 removed both VPP tunnels and Pod-to-Pod failed. Starting FRR again restored both tunnels and connectivity within the poll interval.
+
+This is the Type 3 (IMET) discovery/withdrawal slice. Type 2 MAC advertisement and a three-node convergence test remain for v0.4.0.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

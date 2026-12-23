@@ -27,6 +27,11 @@ type State struct {
 	SecurityGroups map[string]*SecurityGroup `json:"security_groups"`
 	RouteTables    map[string]*RouteTable    `json:"route_tables"`
 	Gateways       map[string]*Gateway       `json:"gateways"`
+	EVPN           *EVPNConfig               `json:"evpn,omitempty"`
+}
+
+type EVPNConfig struct {
+	ASN int `json:"asn"`
 }
 
 func NewState() *State {
@@ -50,6 +55,7 @@ func NewState() *State {
 type Node struct {
 	Name            string    `json:"name"`
 	UnderlayIP      string    `json:"underlay_ip"`
+	ManagementIP    string    `json:"management_ip,omitempty"`
 	PrefixLen       int       `json:"prefix_len"`
 	AppliedRevision int64     `json:"applied_revision,omitempty"`
 	LastSeen        time.Time `json:"last_seen,omitempty"`
@@ -151,9 +157,25 @@ type NodeDesired struct {
 	Revision int64           `json:"revision"`
 	Node     string          `json:"node"`
 	Underlay UnderlayDesired `json:"underlay"`
+	EVPN     *EVPNDesired    `json:"evpn,omitempty"`
 	VPCs     []VPCDesired    `json:"vpcs"`
 	Subnets  []SubnetDesired `json:"subnets"`
 	Ports    []PortDesired   `json:"ports"`
+}
+
+type EVPNDesired struct {
+	Enabled   bool       `json:"enabled"`
+	ASN       int        `json:"asn"`
+	LocalVTEP string     `json:"local_vtep"`
+	RouterID  string     `json:"router_id"`
+	UpdateSrc string     `json:"update_source"`
+	Peers     []EVPNPeer `json:"peers"`
+	VNIs      []int      `json:"vnis"`
+}
+
+type EVPNPeer struct {
+	Address string `json:"address"`
+	ASN     int    `json:"asn"`
 }
 
 type UnderlayDesired struct {

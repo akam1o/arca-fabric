@@ -31,6 +31,7 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /v1/nodes", s.handleCreateNode)
 	s.Mux.HandleFunc("GET /v1/nodes", s.handleListNodes)
 	s.Mux.HandleFunc("GET /v1/nodes/{node}", s.handleGetNode)
+	s.Mux.HandleFunc("PUT /v1/nodes/{node}", s.handleUpdateNode)
 	s.Mux.HandleFunc("POST /v1/nodes/{node}/status", s.handleNodeStatus)
 	s.Mux.HandleFunc("GET /v1/nodes/{node}/desired", s.handleNodeDesired)
 
@@ -67,6 +68,8 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("DELETE /v1/gateways/{id}", s.handleDeleteGateway)
 
 	s.Mux.HandleFunc("GET /v1/router/desired", s.handleRouterDesired)
+	s.Mux.HandleFunc("GET /v1/evpn", s.handleGetEVPN)
+	s.Mux.HandleFunc("PUT /v1/evpn", s.handleSetEVPN)
 
 	s.Mux.HandleFunc("GET /v1/state", s.handleState)
 }
@@ -87,9 +90,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type createNodeReq struct {
-	Name       string `json:"name"`
-	UnderlayIP string `json:"underlay_ip"`
-	PrefixLen  int    `json:"prefix_len"`
+	Name         string `json:"name"`
+	UnderlayIP   string `json:"underlay_ip"`
+	ManagementIP string `json:"management_ip,omitempty"`
+	PrefixLen    int    `json:"prefix_len"`
 }
 
 func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +108,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	var out *model.Node
 	err := s.Store.Update(func(st *model.State) error {
 		var err error
-		out, err = CreateNode(st, req.Name, req.UnderlayIP, req.PrefixLen)
+		out, err = CreateNodeWithManagement(st, req.Name, req.UnderlayIP, req.ManagementIP, req.PrefixLen)
 		return err
 	})
 	if err != nil {
@@ -137,6 +141,30 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 		}
 		out = n
 		return nil
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type updateNodeReq struct {
+	ManagementIP string `json:"management_ip"`
+}
+
+func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("node")
+	var req updateNodeReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.Node
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = UpdateNodeManagement(st, name, req.ManagementIP)
+		return err
 	})
 	if err != nil {
 		writeServiceError(w, err)
@@ -598,6 +626,40 @@ func (s *Server) handleRouterDesired(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleGetEVPN(w http.ResponseWriter, r *http.Request) {
+	err := s.Store.View(func(st *model.State) error {
+		if st.EVPN == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
+			return nil
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "asn": st.EVPN.ASN})
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (s *Server) handleSetEVPN(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+		ASN     int  `json:"asn"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	asn := 0
+	if req.Enabled {
+		asn = req.ASN
+	}
+	if err := s.Store.Update(func(st *model.State) error { return SetEVPN(st, asn) }); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": req.Enabled, "asn": asn})
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {

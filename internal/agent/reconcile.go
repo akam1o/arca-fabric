@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"reflect"
 	"regexp"
 	"sort"
@@ -58,6 +60,11 @@ func (a *Agent) Sync(ctx context.Context) error {
 	if a.Last != nil && desiredEqual(a.Last, d) {
 		ok, checkErr := a.IsApplied(ctx, d)
 		if checkErr == nil && ok {
+			if d.EVPN != nil {
+				if err := a.syncEVPNTunnels(ctx, d); err != nil {
+					a.logf("EVPN tunnel sync failed: %v", err)
+				}
+			}
 			a.postStatus(ctx, d.Revision, "in sync")
 			return nil
 		}
@@ -65,6 +72,11 @@ func (a *Agent) Sync(ctx context.Context) error {
 	if err := a.Apply(ctx, d); err != nil {
 		a.postStatus(ctx, d.Revision, "error: "+err.Error())
 		return err
+	}
+	if d.EVPN != nil {
+		if err := a.syncEVPNTunnels(ctx, d); err != nil {
+			a.logf("EVPN tunnel sync failed: %v", err)
+		}
 	}
 	a.Last = d
 	a.postStatus(ctx, d.Revision, "in sync")
@@ -181,10 +193,12 @@ func (a *Agent) IsApplied(ctx context.Context, d *model.NodeDesired) (bool, erro
 				haveTunnel[m[2]+"|"+m[3]] = true
 			}
 		}
-		for _, s := range d.Subnets {
-			for _, peer := range s.Peers {
-				if !haveTunnel[peer+"|"+strconv.Itoa(s.VNI)] {
-					return false, nil
+		if d.EVPN == nil {
+			for _, s := range d.Subnets {
+				for _, peer := range s.Peers {
+					if !haveTunnel[peer+"|"+strconv.Itoa(s.VNI)] {
+						return false, nil
+					}
 				}
 			}
 		}
@@ -251,6 +265,9 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 			return err
 		}
 		for _, peer := range s.Peers {
+			if d.EVPN != nil {
+				break
+			}
 			out, err := a.vpp(ctx, "create", "vxlan", "tunnel", "src", localIP, "dst", peer, "vni", vni)
 			if err != nil {
 				return err
@@ -398,6 +415,11 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 
 	if err := a.applyPortACLs(ctx, d.Ports); err != nil {
 		return err
+	}
+	if d.EVPN != nil {
+		if err := a.reconcileEVPNSetup(ctx, d); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -622,6 +644,190 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 		}
 		if regexp.MustCompile(`^fabric\d+$`).MatchString(m[1]) {
 			_, _ = a.Runner.Run(ctx, "ip", "link", "del", m[1])
+		}
+	}
+
+	// Delete Linux EVPN helper devices owned by the agent.
+	_, _ = a.Runner.Run(ctx, "sh", "-c", `for n in $(ls /sys/class/net 2>/dev/null); do case "$n" in fbr*|fvx*|fdm*|fabric-underlay) ip link del "$n" 2>/dev/null || true;; esac; done`)
+	return nil
+}
+
+func (a *Agent) reconcileEVPNSetup(ctx context.Context, d *model.NodeDesired) error {
+	e := d.EVPN
+	if e == nil || !e.Enabled {
+		return nil
+	}
+	_, _ = a.Runner.Run(ctx, "ip", "link", "add", "fabric-underlay", "type", "dummy")
+	_, _ = a.Runner.Run(ctx, "ip", "addr", "replace", e.LocalVTEP+"/32", "dev", "fabric-underlay")
+	_, _ = a.Runner.Run(ctx, "ip", "link", "set", "fabric-underlay", "up")
+	for _, vni := range e.VNIs {
+		v := strconv.Itoa(vni)
+		fbr, fvx, fdm := "fbr"+v, "fvx"+v, "fdm"+v
+		_, _ = a.Runner.Run(ctx, "ip", "link", "add", fbr, "type", "bridge")
+		_, _ = a.Runner.Run(ctx, "ip", "link", "add", fvx, "type", "vxlan", "id", v, "local", e.LocalVTEP, "dstport", "4789", "nolearning")
+		_, _ = a.Runner.Run(ctx, "ip", "link", "add", fdm, "type", "dummy")
+		_, _ = a.Runner.Run(ctx, "ip", "link", "set", fvx, "master", fbr)
+		_, _ = a.Runner.Run(ctx, "ip", "link", "set", fdm, "master", fbr)
+		for _, n := range []string{fbr, fvx, fdm} {
+			_, _ = a.Runner.Run(ctx, "ip", "link", "set", n, "up")
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("frr defaults traditional\n")
+	b.WriteString("hostname " + d.Node + "\n")
+	b.WriteString("log syslog informational\n")
+	b.WriteString("service integrated-vtysh-config\n")
+	b.WriteString("router bgp " + strconv.Itoa(e.ASN) + "\n")
+	b.WriteString(" bgp router-id " + e.RouterID + "\n")
+	b.WriteString(" no bgp ebgp-requires-policy\n")
+	for _, p := range e.Peers {
+		b.WriteString(" neighbor " + p.Address + " remote-as " + strconv.Itoa(p.ASN) + "\n")
+		if e.UpdateSrc != "" {
+			b.WriteString(" neighbor " + p.Address + " update-source " + e.UpdateSrc + "\n")
+		}
+	}
+	b.WriteString(" address-family l2vpn evpn\n")
+	for _, p := range e.Peers {
+		b.WriteString("  neighbor " + p.Address + " activate\n")
+	}
+	b.WriteString("  advertise-all-vni\n")
+	b.WriteString(" exit-address-family\n")
+	b.WriteString("exit\n")
+	frrCfg := b.String()
+
+	changed := false
+	if cur, err := os.ReadFile("/etc/frr/frr.conf"); err != nil || string(cur) != frrCfg {
+		if err := os.WriteFile("/etc/frr/frr.conf", []byte(frrCfg), 0o640); err != nil {
+			return fmt.Errorf("write frr.conf: %w", err)
+		}
+		changed = true
+	}
+	if data, err := os.ReadFile("/etc/frr/daemons"); err == nil {
+		next := strings.ReplaceAll(string(data), "bgpd=no", "bgpd=yes")
+		if next != string(data) {
+			if err := os.WriteFile("/etc/frr/daemons", []byte(next), 0o644); err != nil {
+				return fmt.Errorf("write frr daemons: %w", err)
+			}
+			changed = true
+		}
+	}
+	if changed {
+		if _, err := a.Runner.Run(ctx, "systemctl", "restart", "frr"); err != nil {
+			return fmt.Errorf("restart frr: %w", err)
+		}
+	}
+	return nil
+}
+
+func (a *Agent) readEVPNPeers(ctx context.Context, vni int, local string) []string {
+	out, err := a.Runner.Run(ctx, "vtysh", "-d", "zebra", "-c", fmt.Sprintf("show evpn vni %d json", vni))
+	if err != nil {
+		return nil
+	}
+	var info struct {
+		VNI            int
+		Type           string
+		VtepIP         string
+		NumRemoteVteps json.RawMessage
+		RemoteVteps    json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(out), &info); err != nil || info.VNI != vni || info.Type != "L2" {
+		return nil
+	}
+	peers := map[string]bool{}
+	var list []string
+	if len(info.RemoteVteps) > 0 && json.Unmarshal(info.RemoteVteps, &list) == nil {
+		for _, p := range list {
+			peers[p] = true
+		}
+	} else {
+		var objects []struct {
+			IP    string
+			Flood string
+		}
+		if json.Unmarshal(info.RemoteVteps, &objects) == nil {
+			for _, p := range objects {
+				if p.Flood == "" || p.Flood == "HER" {
+					peers[p.IP] = true
+				}
+			}
+		}
+	}
+	// Older FRR returns the addresses in the count field as an array.
+	if len(peers) == 0 {
+		var oldList []string
+		if len(info.NumRemoteVteps) > 0 && json.Unmarshal(info.NumRemoteVteps, &oldList) == nil {
+			for _, p := range oldList {
+				peers[p] = true
+			}
+		}
+	}
+	var result []string
+	for p := range peers {
+		if p != "" && p != local {
+			result = append(result, p)
+		}
+	}
+	sort.Strings(result)
+	return result
+}
+
+func (a *Agent) syncEVPNTunnels(ctx context.Context, d *model.NodeDesired) error {
+	if d.EVPN == nil || !d.EVPN.Enabled {
+		return nil
+	}
+	local := d.EVPN.LocalVTEP
+	desired := map[string]bool{}
+	for _, vni := range d.EVPN.VNIs {
+		for _, peer := range a.readEVPNPeers(ctx, vni, local) {
+			desired[peer+"|"+strconv.Itoa(vni)] = true
+		}
+	}
+	out, err := a.vpp(ctx, "show", "vxlan", "tunnel")
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		m := vxlanLineRE.FindStringSubmatch(line)
+		if m == nil || m[1] != local {
+			continue
+		}
+		key := m[2] + "|" + m[3]
+		if !desired[key] {
+			if _, err := a.vpp(ctx, "create", "vxlan", "tunnel", "src", m[1], "dst", m[2], "vni", m[3], "del"); err != nil {
+				return err
+			}
+			continue
+		}
+		existing[key] = true
+	}
+	for _, vni := range d.EVPN.VNIs {
+		for key := range desired {
+			parts := strings.SplitN(key, "|", 2)
+			if parts[1] != strconv.Itoa(vni) || existing[key] {
+				continue
+			}
+			peer := parts[0]
+			tout, err := a.vpp(ctx, "create", "vxlan", "tunnel", "src", local, "dst", peer, "vni", strconv.Itoa(vni))
+			if err != nil {
+				return err
+			}
+			name := firstLine(tout)
+			if name == "" || strings.Contains(name, " ") {
+				return fmt.Errorf("unexpected vxlan tunnel name %q", name)
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "mtu", strconv.Itoa(model.DefaultMTU), name); err != nil {
+				return err
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "state", name, "up"); err != nil {
+				return err
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", name, strconv.Itoa(vni)); err != nil {
+				return err
+			}
+			existing[key] = true
 		}
 	}
 	return nil

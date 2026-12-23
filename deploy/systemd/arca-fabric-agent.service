@@ -1,0 +1,15 @@
+[Unit]
+Description=arca-fabric compute agent
+After=network-online.target vpp.service
+Wants=network-online.target vpp.service
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=/etc/arca-fabric/agent.env
+ExecStart=/usr/local/bin/fabric-agent --node ${FABRIC_NODE} --controller ${FABRIC_CONTROLLER} --token ${FABRIC_TOKEN} --underlay-if ${FABRIC_UNDERLAY_IF} --poll ${FABRIC_POLL}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

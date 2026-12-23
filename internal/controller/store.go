@@ -1,0 +1,172 @@
+package controller
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/akam1o/arca-fabric/internal/model"
+)
+
+type Store struct {
+	mu    sync.RWMutex
+	path  string
+	state *model.State
+}
+
+func OpenStore(path string) (*Store, error) {
+	s := &Store{path: path, state: model.NewState()}
+	if path == "" {
+		return s, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var st model.State
+	if err := json.Unmarshal(data, &st); err != nil {
+		return nil, fmt.Errorf("parse state %s: %w", path, err)
+	}
+	if st.SchemaVersion != 1 {
+		return nil, fmt.Errorf("unsupported state schema %d", st.SchemaVersion)
+	}
+	if st.Nodes == nil {
+		st.Nodes = map[string]*model.Node{}
+	}
+	if st.Tenants == nil {
+		st.Tenants = map[string]*model.Tenant{}
+	}
+	if st.VPCs == nil {
+		st.VPCs = map[string]*model.VPC{}
+	}
+	if st.Subnets == nil {
+		st.Subnets = map[string]*model.Subnet{}
+	}
+	if st.Ports == nil {
+		st.Ports = map[string]*model.Port{}
+	}
+	if st.NextVNI < model.FirstVNI {
+		st.NextVNI = model.FirstVNI
+	}
+	if st.NextTapID < model.FirstTapID {
+		st.NextTapID = model.FirstTapID
+	}
+	s.state = &st
+	return s, nil
+}
+
+func (s *Store) View(fn func(*model.State) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return fn(s.state)
+}
+
+// Update applies fn to a copy of the state and commits it atomically. A failed
+// update leaves the in-memory state unchanged.
+func (s *Store) Update(fn func(*model.State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	clone, err := cloneState(s.state)
+	if err != nil {
+		return err
+	}
+	if err := fn(clone); err != nil {
+		return err
+	}
+	clone.Revision++
+	if err := s.persist(clone); err != nil {
+		return err
+	}
+	s.state = clone
+	return nil
+}
+
+// UpdateStatus records agent health without advancing the desired-state revision.
+func (s *Store) UpdateStatus(node string, status model.NodeStatus) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	clone, err := cloneState(s.state)
+	if err != nil {
+		return err
+	}
+	n, ok := clone.Nodes[node]
+	if !ok {
+		return fmt.Errorf("%w: node %q", ErrNotFound, node)
+	}
+	n.AppliedRevision = status.AppliedRevision
+	n.Message = status.Message
+	n.LastSeen = time.Now().UTC()
+	if err := s.persist(clone); err != nil {
+		return err
+	}
+	s.state = clone
+	return nil
+}
+
+func (s *Store) persist(st *model.State) error {
+	if s.path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".fabric-state-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, s.path)
+}
+
+func cloneState(st *model.State) (*model.State, error) {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return nil, err
+	}
+	var out model.State
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	if out.Nodes == nil {
+		out.Nodes = map[string]*model.Node{}
+	}
+	if out.Tenants == nil {
+		out.Tenants = map[string]*model.Tenant{}
+	}
+	if out.VPCs == nil {
+		out.VPCs = map[string]*model.VPC{}
+	}
+	if out.Subnets == nil {
+		out.Subnets = map[string]*model.Subnet{}
+	}
+	if out.Ports == nil {
+		out.Ports = map[string]*model.Port{}
+	}
+	return &out, nil
+}

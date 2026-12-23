@@ -1,0 +1,17 @@
+[Unit]
+Description=arca-fabric controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=arca-fabric
+Group=arca-fabric
+EnvironmentFile=/etc/arca-fabric/controller.env
+ExecStart=/usr/local/bin/fabric-controller --listen ${FABRIC_LISTEN} --state ${FABRIC_STATE} --token ${FABRIC_TOKEN}
+Restart=on-failure
+RestartSec=2
+StateDirectory=arca-fabric
+
+[Install]
+WantedBy=multi-user.target

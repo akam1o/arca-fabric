@@ -1,0 +1,397 @@
+package controller
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+
+	"github.com/akam1o/arca-fabric/internal/model"
+)
+
+type Server struct {
+	Store *Store
+	Token string
+	Mux   *http.ServeMux
+}
+
+func NewServer(store *Store, token string) *Server {
+	s := &Server{Store: store, Token: token, Mux: http.NewServeMux()}
+	s.routes()
+	return s
+}
+
+func (s *Server) routes() {
+	s.Mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	s.Mux.HandleFunc("POST /v1/nodes", s.handleCreateNode)
+	s.Mux.HandleFunc("GET /v1/nodes", s.handleListNodes)
+	s.Mux.HandleFunc("POST /v1/nodes/{node}/status", s.handleNodeStatus)
+	s.Mux.HandleFunc("GET /v1/nodes/{node}/desired", s.handleNodeDesired)
+
+	s.Mux.HandleFunc("POST /v1/tenants", s.handleCreateTenant)
+	s.Mux.HandleFunc("GET /v1/tenants", s.handleListTenants)
+	s.Mux.HandleFunc("DELETE /v1/tenants/{id}", s.handleDeleteTenant)
+
+	s.Mux.HandleFunc("POST /v1/vpcs", s.handleCreateVPC)
+	s.Mux.HandleFunc("GET /v1/vpcs", s.handleListVPCs)
+	s.Mux.HandleFunc("DELETE /v1/vpcs/{id}", s.handleDeleteVPC)
+
+	s.Mux.HandleFunc("POST /v1/subnets", s.handleCreateSubnet)
+	s.Mux.HandleFunc("GET /v1/subnets", s.handleListSubnets)
+	s.Mux.HandleFunc("DELETE /v1/subnets/{id}", s.handleDeleteSubnet)
+
+	s.Mux.HandleFunc("POST /v1/ports", s.handleCreatePort)
+	s.Mux.HandleFunc("GET /v1/ports", s.handleListPorts)
+	s.Mux.HandleFunc("DELETE /v1/ports/{id}", s.handleDeletePort)
+
+	s.Mux.HandleFunc("GET /v1/state", s.handleState)
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.Token != "" && r.URL.Path != "/healthz" {
+		auth := r.Header.Get("Authorization")
+		token := r.Header.Get("X-Fabric-Token")
+		if strings.HasPrefix(auth, "Bearer ") {
+			token = strings.TrimPrefix(auth, "Bearer ")
+		}
+		if token != s.Token {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+	}
+	s.Mux.ServeHTTP(w, r)
+}
+
+type createNodeReq struct {
+	Name       string `json:"name"`
+	UnderlayIP string `json:"underlay_ip"`
+	PrefixLen  int    `json:"prefix_len"`
+}
+
+func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
+	var req createNodeReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.PrefixLen == 0 {
+		req.PrefixLen = 30
+	}
+	var out *model.Node
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreateNode(st, req.Name, req.UnderlayIP, req.PrefixLen)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
+	var out []*model.Node
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.Node, 0, len(st.Nodes))
+		for _, n := range st.Nodes {
+			out = append(out, n)
+		}
+		return nil
+	})
+	sortNodes(out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request) {
+	node := r.PathValue("node")
+	var req model.NodeStatus
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.Store.UpdateStatus(node, req); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleNodeDesired(w http.ResponseWriter, r *http.Request) {
+	node := r.PathValue("node")
+	var out *model.NodeDesired
+	err := s.Store.View(func(st *model.State) error {
+		var err error
+		out, err = BuildNodeDesired(st, node)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type createTenantReq struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
+	var req createTenantReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.Tenant
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreateTenant(st, req.ID, req.Name)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListTenants(w http.ResponseWriter, r *http.Request) {
+	var out []*model.Tenant
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.Tenant, 0, len(st.Tenants))
+		for _, t := range st.Tenants {
+			out = append(out, t)
+		}
+		return nil
+	})
+	sortTenants(out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeleteTenant(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type createVPCReq struct {
+	ID       string `json:"id"`
+	TenantID string `json:"tenant_id"`
+	Name     string `json:"name"`
+	CIDR     string `json:"cidr"`
+}
+
+func (s *Server) handleCreateVPC(w http.ResponseWriter, r *http.Request) {
+	var req createVPCReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.VPC
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreateVPC(st, req.ID, req.TenantID, req.Name, req.CIDR)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListVPCs(w http.ResponseWriter, r *http.Request) {
+	var out []*model.VPC
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.VPC, 0, len(st.VPCs))
+		for _, v := range st.VPCs {
+			out = append(out, v)
+		}
+		return nil
+	})
+	sortVPCs(out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteVPC(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeleteVPC(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type createSubnetReq struct {
+	ID    string `json:"id"`
+	VPCID string `json:"vpc_id"`
+	Name  string `json:"name"`
+	CIDR  string `json:"cidr"`
+}
+
+func (s *Server) handleCreateSubnet(w http.ResponseWriter, r *http.Request) {
+	var req createSubnetReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.Subnet
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreateSubnet(st, req.ID, req.VPCID, req.Name, req.CIDR)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListSubnets(w http.ResponseWriter, r *http.Request) {
+	var out []*model.Subnet
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.Subnet, 0, len(st.Subnets))
+		for _, sn := range st.Subnets {
+			out = append(out, sn)
+		}
+		return nil
+	})
+	sortSubnets(out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteSubnet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeleteSubnet(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleCreatePort(w http.ResponseWriter, r *http.Request) {
+	var req PortRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.Port
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreatePort(st, req)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListPorts(w http.ResponseWriter, r *http.Request) {
+	var out []*model.Port
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.Port, 0, len(st.Ports))
+		for _, p := range st.Ports {
+			out = append(out, p)
+		}
+		return nil
+	})
+	sortPorts(out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeletePort(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeletePort(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	err := s.Store.View(func(st *model.State) error {
+		writeJSON(w, http.StatusOK, st)
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func decodeJSON(r *http.Request, v any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("request body must contain one JSON object")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func writeServiceError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrInvalid):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	default:
+		log.Printf("internal error: %v", err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func sortNodes(v []*model.Node) {
+	sortBy(v, func(a, b *model.Node) bool { return a.Name < b.Name })
+}
+func sortTenants(v []*model.Tenant) {
+	sortBy(v, func(a, b *model.Tenant) bool { return a.ID < b.ID })
+}
+func sortVPCs(v []*model.VPC) {
+	sortBy(v, func(a, b *model.VPC) bool { return a.ID < b.ID })
+}
+func sortSubnets(v []*model.Subnet) {
+	sortBy(v, func(a, b *model.Subnet) bool { return a.ID < b.ID })
+}
+func sortPorts(v []*model.Port) {
+	sortBy(v, func(a, b *model.Port) bool { return a.ID < b.ID })
+}
+
+func sortBy[T any](v []T, less func(a, b T) bool) {
+	// Small slices; insertion sort keeps this helper dependency-free.
+	for i := 1; i < len(v); i++ {
+		for j := i; j > 0 && less(v[j], v[j-1]); j-- {
+			v[j], v[j-1] = v[j-1], v[j]
+		}
+	}
+}

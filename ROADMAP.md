@@ -4,7 +4,7 @@ English | [日本語](ROADMAP.ja.md)
 
 **Goal: Connect KVM virtual machines and Kubernetes Pods to the same self-hosted VPC and manage routing, access control, and operations through a shared API.**
 
-**Status:** v0.1.0, v0.2.0 and v0.3.0 are tagged. The v0.3 lab scope (Multus CNI and QEMU vhost-user) is implemented and verified. A v0.4 alpha slice implements BGP EVPN Type 3 remote-VTEP discovery/withdrawal with FRR on compute nodes; Type 2 and three-node testing remain for v0.4.0. An early v0.5 slice using `arca-router` 1.7.0 as a NAT44 external gateway with automated router-agent configuration is also implemented and verified; see [docs/lab.md](docs/lab.md).
+**Status:** v0.1.0, v0.2.0 and v0.3.0 are tagged. The v0.3 lab scope (Multus CNI and QEMU vhost-user) is implemented and verified. A v0.4 beta slice implements BGP EVPN Type 3 remote-VTEP discovery/withdrawal and Type 2 MAC advertisement with FRR on compute nodes; three-node convergence and MAC-mobility testing remain for v0.4.0. An early v0.5 slice using `arca-router` 1.7.0 as a NAT44 external gateway with automated router-agent configuration is also implemented and verified; see [docs/lab.md](docs/lab.md).
 
 The resource model draws on AWS VPC. The initial scope is a single site with IPv4 and an operator-provided IP underlay. AWS API compatibility, multiple regions, and automated physical network provisioning are outside the scope of v1.0. The milestones below propose a development sequence. Each release must pass its acceptance tests on real infrastructure.
 

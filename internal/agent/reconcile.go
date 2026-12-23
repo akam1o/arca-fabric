@@ -25,6 +25,7 @@ var (
 	aclIndexRE  = regexp.MustCompile(`^acl-index (\d+)`)
 	aclCreateRE = regexp.MustCompile(`ACL index:(\d+)`)
 	ipTableRE   = regexp.MustCompile(`table_id:(\d+)`)
+	macLineRE   = regexp.MustCompile(`^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
 )
 
 type Agent struct {
@@ -64,6 +65,9 @@ func (a *Agent) Sync(ctx context.Context) error {
 				if err := a.syncEVPNTunnels(ctx, d); err != nil {
 					a.logf("EVPN tunnel sync failed: %v", err)
 				}
+				if err := a.syncEVPNType2(ctx, d); err != nil {
+					a.logf("EVPN Type 2 sync failed: %v", err)
+				}
 			}
 			a.postStatus(ctx, d.Revision, "in sync")
 			return nil
@@ -76,6 +80,9 @@ func (a *Agent) Sync(ctx context.Context) error {
 	if d.EVPN != nil {
 		if err := a.syncEVPNTunnels(ctx, d); err != nil {
 			a.logf("EVPN tunnel sync failed: %v", err)
+		}
+		if err := a.syncEVPNType2(ctx, d); err != nil {
+			a.logf("EVPN Type 2 sync failed: %v", err)
 		}
 	}
 	a.Last = d
@@ -828,6 +835,133 @@ func (a *Agent) syncEVPNTunnels(ctx context.Context, d *model.NodeDesired) error
 				return err
 			}
 			existing[key] = true
+		}
+	}
+	return nil
+}
+
+func (a *Agent) vxlanInterfaceMap(ctx context.Context, local string) map[string]string {
+	out, err := a.vpp(ctx, "show", "interface")
+	if err != nil {
+		return nil
+	}
+	idxToName := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 {
+			idxToName[f[1]] = f[0]
+		}
+	}
+	out, err = a.vpp(ctx, "show", "vxlan", "tunnel")
+	if err != nil {
+		return nil
+	}
+	res := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		var src, dst, vni, swIdx string
+		for i := 0; i+1 < len(f); i++ {
+			switch f[i] {
+			case "src":
+				src = f[i+1]
+			case "dst":
+				dst = f[i+1]
+			case "vni":
+				vni = f[i+1]
+			case "sw-if-idx":
+				swIdx = f[i+1]
+			}
+		}
+		if src == local && dst != "" && vni != "" && idxToName[swIdx] != "" {
+			res[vni+"|"+dst] = idxToName[swIdx]
+		}
+	}
+	return res
+}
+
+func parseL2FIBEntries(out string) map[string]string {
+	entries := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 9 || !macLineRE.MatchString(f[0]) {
+			continue
+		}
+		entries[strings.ToLower(f[0])] = f[len(f)-1]
+	}
+	return entries
+}
+
+func (a *Agent) syncEVPNType2(ctx context.Context, d *model.NodeDesired) error {
+	if d.EVPN == nil || !d.EVPN.Enabled {
+		return nil
+	}
+	ifaces := a.vxlanInterfaceMap(ctx, d.EVPN.LocalVTEP)
+	for _, vni := range d.EVPN.VNIs {
+		vniStr := strconv.Itoa(vni)
+		fdm := "fdm" + vniStr
+		// Advertise local MACs learned on VPP tenant ports via the Linux dummy.
+		out, _ := a.vpp(ctx, "show", "l2fib", "bd_id", vniStr)
+		localMACs := map[string]bool{}
+		for mac, iface := range parseL2FIBEntries(out) {
+			if strings.HasPrefix(iface, "tap") || strings.HasPrefix(iface, "VirtualEthernet") {
+				localMACs[mac] = true
+			}
+		}
+		for mac := range localMACs {
+			_, _ = a.Runner.Run(ctx, "/sbin/bridge", "fdb", "replace", mac, "dev", fdm, "master", "static")
+		}
+		if fdbOut, err := a.Runner.Run(ctx, "/sbin/bridge", "-j", "fdb", "show", "dev", fdm); err == nil {
+			var entries []struct {
+				Mac   string `json:"mac"`
+				State string `json:"state"`
+			}
+			if json.Unmarshal([]byte(fdbOut), &entries) == nil {
+				for _, e := range entries {
+					if e.State == "static" && !localMACs[strings.ToLower(e.Mac)] {
+						_, _ = a.Runner.Run(ctx, "/sbin/bridge", "fdb", "del", e.Mac, "dev", fdm, "master", "static")
+					}
+				}
+			}
+		}
+
+		// Install remote Type 2 MACs from FRR into the VPP L2 FIB.
+		desired := map[string]string{}
+		if macOut, err := a.Runner.Run(ctx, "vtysh", "-d", "zebra", "-c", fmt.Sprintf("show evpn mac vni %d json", vni)); err == nil {
+			var table struct {
+				Macs map[string]struct {
+					Type       string `json:"type"`
+					RemoteVtep string `json:"remoteVtep"`
+				} `json:"macs"`
+			}
+			if json.Unmarshal([]byte(macOut), &table) == nil {
+				for mac, e := range table.Macs {
+					if e.Type == "remote" && e.RemoteVtep != "" {
+						if ifname := ifaces[vniStr+"|"+e.RemoteVtep]; ifname != "" {
+							desired[strings.ToLower(mac)] = ifname
+						}
+					}
+				}
+			}
+		}
+		existing := map[string]string{}
+		if l2Out, err := a.vpp(ctx, "show", "l2fib", "bd_id", vniStr); err == nil {
+			for mac, iface := range parseL2FIBEntries(l2Out) {
+				if strings.HasPrefix(iface, "vxlan_tunnel") {
+					existing[mac] = iface
+				}
+			}
+		}
+		for mac, iface := range existing {
+			if want, ok := desired[mac]; !ok || want != iface {
+				a.vppIgnore(ctx, "l2fib", "del", mac, vniStr)
+			}
+		}
+		for mac, iface := range desired {
+			if existing[mac] != iface {
+				if _, err := a.vpp(ctx, "l2fib", "add", mac, vniStr, iface, "static"); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

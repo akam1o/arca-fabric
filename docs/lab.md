@@ -195,7 +195,7 @@ The router VM's default route on its management NIC (`eth0`) was removed for the
 - Pod-to-Pod (`10.40.1.5` to `10.40.1.4`) and Pod-to-outside (`10.40.1.5` to `10.99.0.1` through the arca-router gateway) worked with EVPN-discovered tunnels.
 - Stopping FRR on node2 withdrew its Type 3 routes; node1 removed both VPP tunnels and Pod-to-Pod failed. Starting FRR again restored both tunnels and connectivity within the poll interval.
 
-This is the Type 3 (IMET) discovery/withdrawal slice. Type 2 MAC advertisement and a three-node convergence test remain for v0.4.0.
+Type 2 MAC advertisement is also verified: the agent mirrors local VPP tenant MACs into `fdm<VNI>` as static FDB entries, FRR advertises Type 2 MAC/IP routes, and peers install remote MACs into the VPP L2 FIB as static entries on the VXLAN tunnel interface. Stopping FRR on node2 withdrew both Type 3 and Type 2 state; node1 removed tunnels and remote MACs, and restarting FRR restored both and Pod connectivity. Three-node convergence and MAC-mobility tests remain for v0.4.0.
 
 ## Notes
 

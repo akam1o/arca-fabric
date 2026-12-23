@@ -181,8 +181,9 @@ The router VM's default route on its management NIC (`eth0`) was removed for the
 
 ### Notes
 
-- The Fabric controller owns the gateway object, transit IP reservation, and VPC VRF default route. The `arca-router` configuration and Linux bridge handoff are still applied manually in this lab.
-- The Fabric agent uses the transit subnet's gateway loopback as the explicit next-hop interface for the default route (`via <router-ip> loop<VNI>`), which avoids an unresolved recursive default-route path in VPP.
+- The Fabric controller owns the gateway object, transit IP reservation, and VPC VRF default route. `fabric-router-agent` applies the `arca-router` inside interface, static VPC route, and NAT44 configuration through `arca` restore/commit; the Linux bridge handoff is attached automatically via the port's `bridge` binding field.
+- The Fabric agent installs two half-routes (`0.0.0.0/1` and `128.0.0.0/1`) via the router IP on the transit subnet's gateway loopback. A literal `0.0.0.0/0` route in a non-default VPP VRF hit the VPP default drop path in this build; half-routes avoid it and keep the next hop in the VPC VRF.
+- After a gateway delete/recreate, the router-agent commit removed and restored the inside interface/NAT44 configuration, and the Fabric agent reattached the transit host TAP to `br-fabric-ext` automatically; Pod access to `10.99.0.1` recovered.
 - This uses `arca-router` for routing and NAT44. Replacing static VXLAN with FRR/BGP EVPN and using `arca-router` as an EVPN speaker remains the v0.4 milestone.
 
 ## Notes

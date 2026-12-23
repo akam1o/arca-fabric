@@ -1,0 +1,15 @@
+[Unit]
+Description=arca-fabric arca-router agent
+After=network-online.target arca-routerd.service
+Wants=network-online.target arca-routerd.service
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=/etc/arca-fabric/router-agent.env
+ExecStart=/usr/local/bin/fabric-router-agent --controller ${FABRIC_CONTROLLER} --token ${FABRIC_TOKEN} --outside-address ${FABRIC_OUTSIDE_ADDRESS} --outside-gateway ${FABRIC_OUTSIDE_GATEWAY} --nat-pool ${FABRIC_NAT_POOL} --poll ${FABRIC_POLL}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

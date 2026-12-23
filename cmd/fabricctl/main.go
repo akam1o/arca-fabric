@@ -481,6 +481,7 @@ func runPort(c *client, action string, args []string) error {
 		node := fs.String("node", "", "compute node")
 		typ := fs.String("type", "netns", "binding type: netns, kvm, or vhost")
 		netns := fs.String("netns", "", "network namespace name for type=netns")
+		bridge := fs.String("bridge", "", "Linux bridge to attach a kvm host TAP to")
 		name := fs.String("name", "", "display name")
 		sgs := fs.String("sg", "", "comma-separated security group ids")
 		pos, err := parseFlexible(fs, args)
@@ -493,6 +494,9 @@ func runPort(c *client, action string, args []string) error {
 		binding := map[string]any{"type": *typ, "node": *node}
 		if *netns != "" {
 			binding["netns"] = *netns
+		}
+		if *bridge != "" {
+			binding["bridge"] = *bridge
 		}
 		var sgIDs []string
 		if strings.TrimSpace(*sgs) != "" {

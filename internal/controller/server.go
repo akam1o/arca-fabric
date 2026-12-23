@@ -66,6 +66,8 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /v1/gateways", s.handleListGateways)
 	s.Mux.HandleFunc("DELETE /v1/gateways/{id}", s.handleDeleteGateway)
 
+	s.Mux.HandleFunc("GET /v1/router/desired", s.handleRouterDesired)
+
 	s.Mux.HandleFunc("GET /v1/state", s.handleState)
 }
 
@@ -582,6 +584,20 @@ func (s *Server) handleDeleteGateway(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleRouterDesired(w http.ResponseWriter, r *http.Request) {
+	var out *model.RouterDesired
+	err := s.Store.View(func(st *model.State) error {
+		var err error
+		out, err = BuildRouterDesired(st)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {

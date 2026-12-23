@@ -203,9 +203,11 @@ func (a *Agent) IsApplied(ctx context.Context, d *model.NodeDesired) (bool, erro
 				return false, nil
 			}
 			if v.DefaultGateway != "" {
-				fib, err := a.vpp(ctx, "show", "ip", "fib", "table", strconv.Itoa(v.VRFID), "0.0.0.0/0")
-				if err != nil || !strings.Contains(fib, v.DefaultGateway) || (v.DefaultGatewayInterface != "" && !strings.Contains(fib, v.DefaultGatewayInterface)) {
-					return false, nil
+				for _, dst := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
+					fib, err := a.vpp(ctx, "show", "ip", "fib", "table", strconv.Itoa(v.VRFID), dst)
+					if err != nil || !strings.Contains(fib, v.DefaultGateway) || (v.DefaultGatewayInterface != "" && !strings.Contains(fib, v.DefaultGatewayInterface)) {
+						return false, nil
+					}
 				}
 			}
 		}
@@ -302,12 +304,16 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 			continue
 		}
 		vrf := strconv.Itoa(v.VRFID)
-		args := []string{"ip", "route", "add", "0.0.0.0/0", "table", vrf, "via", v.DefaultGateway}
-		if v.DefaultGatewayInterface != "" {
-			args = append(args, v.DefaultGatewayInterface)
-		}
-		if _, err := a.vpp(ctx, args...); err != nil {
-			return err
+		// Two half-routes provide the default route without relying on VPP's
+		// special 0.0.0.0/0 drop entry in a non-default VRF.
+		for _, dst := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
+			args := []string{"ip", "route", "add", dst, "table", vrf, "via", v.DefaultGateway, "next-hop-table", vrf}
+			if v.DefaultGatewayInterface != "" {
+				args = append(args, v.DefaultGatewayInterface)
+			}
+			if _, err := a.vpp(ctx, args...); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -380,6 +386,12 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 		} else {
 			if _, err := a.Runner.Run(ctx, "ip", "link", "set", "dev", p.TapName, "address", p.MAC, "mtu", strconv.Itoa(p.MTU), "up"); err != nil {
 				return fmt.Errorf("configure kvm tap %s: %w", p.TapName, err)
+			}
+			if p.Bridge != "" {
+				if _, err := a.Runner.Run(ctx, "ip", "link", "set", "dev", p.TapName, "master", p.Bridge); err != nil {
+					return fmt.Errorf("attach kvm tap %s to bridge %s: %w", p.TapName, p.Bridge, err)
+				}
+				_, _ = a.Runner.Run(ctx, "ip", "link", "set", p.Bridge, "up")
 			}
 		}
 	}
@@ -577,13 +589,17 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 		a.vppIgnore(ctx, "delete", "acl-plugin", "acl", "index", idx)
 	}
 
-	// Delete managed VRF tables after their interfaces are gone.
+	// Delete managed routes and VRF tables after their interfaces are gone.
 	out, _ = a.vpp(ctx, "show", "ip", "table")
 	for _, m := range ipTableRE.FindAllStringSubmatch(out, -1) {
 		id, _ := strconv.Atoi(m[1])
-		if id >= model.FirstVRF {
-			a.vppIgnore(ctx, "ip", "table", "del", m[1])
+		if id < model.FirstVRF {
+			continue
 		}
+		for _, dst := range []string{"0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1"} {
+			a.vppIgnore(ctx, "ip", "route", "del", dst, "table", m[1])
+		}
+		a.vppIgnore(ctx, "ip", "table", "del", m[1])
 	}
 
 	// Delete managed namespaces that are no longer desired. Keeping desired

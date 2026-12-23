@@ -181,8 +181,9 @@ arca-router VM（192.168.1.39、arca-router 1.7.0、VPP 26.10、FRR 10.3）
 
 ### 補足
 
-- Fabric コントローラが Gateway オブジェクト、トランジット IP の予約、VPC VRF のデフォルトルートを管理します。`arca-router` の設定と Linux ブリッジのハンドオフは、このラボではまだ手動です。
-- Fabric エージェントはデフォルトルートの次ホップにトランジット Subnet のゲートウェイループバックを明示（`via <router-ip> loop<VNI>`）します。これにより VPP の未解決な再帰デフォルトルート経路を避けています。
+- Fabric コントローラが Gateway オブジェクト、トランジット IP の予約、VPC VRF のデフォルトルートを管理します。`fabric-router-agent` が `arca-router` の内側インターフェース、VPC への静的ルート、NAT44 設定を `arca` の restore／commit で適用します。Linux ブリッジへのハンドオフは Port の `bridge` バインディングで自動接続します。
+- Fabric エージェントは `0.0.0.0/1` と `128.0.0.0/1` の 2 本のハーフルートを、トランジット Subnet のゲートウェイループバック上のルータ IP 向けに設定します。この VPP ビルドでは非デフォルト VRF の `0.0.0.0/0` ルートが VPP のデフォルトドロップ経路に当たったため、ハーフルートで回避し、次ホップを VPC VRF 内に保っています。
+- Gateway の削除・再作成後、router-agent のコミットで内側インターフェース／NAT44 設定が削除・復元され、Fabric エージェントがトランジット TAP を `br-fabric-ext` へ自動再接続し、Pod から `10.99.0.1` への通信が復旧しました。
 - ここでは `arca-router` をルーティングと NAT44 に使用しています。静的 VXLAN を FRR/BGP EVPN に置き換え、`arca-router` を EVPN スピーカとして使うのは v0.4 のマイルストーンです。
 
 ## 補足

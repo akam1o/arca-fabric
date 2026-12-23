@@ -1,0 +1,221 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"os/signal"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/akam1o/arca-fabric/internal/model"
+)
+
+type routerAgent struct {
+	controller     string
+	token          string
+	arca           string
+	hostname       string
+	insideIf       string
+	outsideIf      string
+	outsideAddress string
+	outsideGateway string
+	natPool        string
+	lastConfig     string
+}
+
+func (a *routerAgent) fetchDesired(ctx context.Context) (*model.RouterDesired, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(a.controller, "/")+"/v1/router/desired", nil)
+	if err != nil {
+		return nil, err
+	}
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	var out model.RouterDesired
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (a *routerAgent) render(d *model.RouterDesired) (string, error) {
+	if len(d.Gateways) > 1 {
+		return "", fmt.Errorf("only one gateway per arca-router is supported (got %d)", len(d.Gateways))
+	}
+	lines := []string{"set system host-name " + a.hostname}
+	if len(d.Gateways) == 1 {
+		gw := d.Gateways[0]
+		prefix, err := netip.ParsePrefix(gw.TransitCIDR)
+		if err != nil {
+			return "", fmt.Errorf("parse transit CIDR %q: %w", gw.TransitCIDR, err)
+		}
+		lines = append(lines,
+			fmt.Sprintf("set interfaces %s unit 0 family inet address %s/%d", a.insideIf, gw.RouterIP, prefix.Bits()),
+			fmt.Sprintf("set routing-options static route %s next-hop %s", gw.VPCCIDR, gw.FabricGatewayIP),
+		)
+	}
+	lines = append(lines,
+		fmt.Sprintf("set interfaces %s unit 0 family inet address %s", a.outsideIf, a.outsideAddress),
+		fmt.Sprintf("set routing-options static route 0.0.0.0/0 next-hop %s", a.outsideGateway),
+	)
+	if len(d.Gateways) == 1 {
+		lines = append(lines,
+			fmt.Sprintf("set forwarding-options nat44 inside-interface %s", a.insideIf),
+			fmt.Sprintf("set forwarding-options nat44 outside-interface %s", a.outsideIf),
+			fmt.Sprintf("set forwarding-options nat44 pool-address %s", a.natPool),
+		)
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func normalizeConfig(s string) string {
+	lines := make([]string, 0)
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "##") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
+
+func (a *routerAgent) runningConfig(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, a.arca, "show", "configuration")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("arca show configuration: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func (a *routerAgent) apply(ctx context.Context, cfg string, revision int64) error {
+	running, err := a.runningConfig(ctx)
+	if err == nil && normalizeConfig(running) == normalizeConfig(cfg) {
+		return nil
+	}
+	tmp, err := os.CreateTemp("", "fabric-router-*.conf")
+	if err != nil {
+		return err
+	}
+	path := tmp.Name()
+	defer os.Remove(path)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(cfg); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	script := fmt.Sprintf("configure\nrestore configuration %s\nshow | compare\ncommit check\ncommit comment \"arca-fabric revision %d\" and-quit\n", path, revision)
+	cmd := exec.CommandContext(ctx, a.arca)
+	cmd.Stdin = strings.NewReader(script)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	runErr := cmd.Run()
+	text := out.String()
+	if runErr != nil {
+		if strings.Contains(text, "no configuration changes to commit") {
+			return nil
+		}
+		return fmt.Errorf("arca apply failed: %w: %s", runErr, strings.TrimSpace(text))
+	}
+	if !strings.Contains(text, "commit complete") {
+		return fmt.Errorf("arca commit did not complete: %s", strings.TrimSpace(text))
+	}
+	log.Printf("applied arca-router revision %d", revision)
+	return nil
+}
+
+func (a *routerAgent) sync(ctx context.Context) error {
+	d, err := a.fetchDesired(ctx)
+	if err != nil {
+		return err
+	}
+	cfg, err := a.render(d)
+	if err != nil {
+		return err
+	}
+	if cfg == a.lastConfig {
+		return nil
+	}
+	if err := a.apply(ctx, cfg, d.Revision); err != nil {
+		return err
+	}
+	a.lastConfig = cfg
+	return nil
+}
+
+func main() {
+	var (
+		controller     = flag.String("controller", "http://127.0.0.1:8080", "controller URL")
+		token          = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
+		arca           = flag.String("arca", "arca", "path to arca CLI")
+		hostname       = flag.String("hostname", "fabric-router", "arca-router host-name")
+		insideIf       = flag.String("inside-if", "ge-0/0/0", "arca-router inside interface")
+		outsideIf      = flag.String("outside-if", "ge-0/0/1", "arca-router outside interface")
+		outsideAddress = flag.String("outside-address", "", "outside interface address CIDR")
+		outsideGateway = flag.String("outside-gateway", "", "outside default gateway")
+		natPool        = flag.String("nat-pool", "", "NAT44 pool address")
+		poll           = flag.Duration("poll", 2*time.Second, "poll interval")
+		once           = flag.Bool("once", false, "sync once and exit")
+	)
+	flag.Parse()
+	if *outsideAddress == "" || *outsideGateway == "" || *natPool == "" {
+		log.Fatal("--outside-address, --outside-gateway and --nat-pool are required")
+	}
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	a := &routerAgent{
+		controller: *controller, token: *token, arca: *arca, hostname: *hostname,
+		insideIf: *insideIf, outsideIf: *outsideIf,
+		outsideAddress: *outsideAddress, outsideGateway: *outsideGateway, natPool: *natPool,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if *once {
+		if err := a.sync(ctx); err != nil {
+			log.Fatalf("sync: %v", err)
+		}
+		return
+	}
+	log.Printf("fabric-router-agent controller=%s inside=%s outside=%s", *controller, *insideIf, *outsideIf)
+	for {
+		if err := a.sync(ctx); err != nil {
+			log.Printf("sync failed: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(*poll):
+		}
+	}
+}

@@ -91,6 +91,7 @@ type Binding struct {
 	Node   string `json:"node"`
 	NetNS  string `json:"netns,omitempty"`
 	IfName string `json:"ifname,omitempty"`
+	Bridge string `json:"bridge,omitempty"`
 }
 
 type Port struct {
@@ -197,6 +198,7 @@ type PortDesired struct {
 	TapName     string   `json:"tap_name"`
 	NetNS       string   `json:"netns,omitempty"`
 	BindingType string   `json:"binding_type"`
+	Bridge      string   `json:"bridge,omitempty"`
 	VhostSocket string   `json:"vhost_socket,omitempty"`
 	MTU         int      `json:"mtu"`
 	EnforceSG   bool     `json:"enforce_sg"`
@@ -208,4 +210,18 @@ type PortDesired struct {
 type NodeStatus struct {
 	AppliedRevision int64  `json:"applied_revision"`
 	Message         string `json:"message,omitempty"`
+}
+
+type RouterDesired struct {
+	Revision int64                  `json:"revision"`
+	Gateways []RouterGatewayDesired `json:"gateways"`
+}
+
+type RouterGatewayDesired struct {
+	ID              string `json:"id"`
+	VPCID           string `json:"vpc_id"`
+	VPCCIDR         string `json:"vpc_cidr"`
+	TransitCIDR     string `json:"transit_cidr"`
+	RouterIP        string `json:"router_ip"`
+	FabricGatewayIP string `json:"fabric_gateway_ip"`
 }

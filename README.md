@@ -11,7 +11,8 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 `v0.3.0` is tagged. The repository implements the first three milestones from the roadmap plus an early external-gateway slice using `arca-router`:
 
 - `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.
-- Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address.
+- `fabric-router-agent` runs on the `arca-router` VM, reads `/v1/router/desired`, renders the full router configuration, and applies it through `arca` candidate validation and commit (`restore configuration` + `commit check` + `commit`).
+- Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
 - Agent that reconciles node-local desired state into FD.io VPP.
@@ -189,7 +190,7 @@ $F port create p-transit --subnet transit --ip 10.40.255.3 --node node1 --type k
 $F gateway create gw1 --vpc vpc-a --transit-subnet transit --router-ip 10.40.255.2
 ```
 
-The router inside interface uses `10.40.255.2/29`; the Fabric gateway BVI uses `10.40.255.1/29`. The Fabric agent installs `0.0.0.0/0 table <vpc-vrf> via 10.40.255.2 loop<VNI>` in the VPC VRF. The `p-transit` host TAP is bridged to the router-facing NIC (in the lab, via `br-fabric-ext`).
+The router inside interface uses `10.40.255.2/29`; the Fabric gateway BVI uses `10.40.255.1/29`. The Fabric agent installs two half-routes (`0.0.0.0/1` and `128.0.0.0/1`) in the VPC VRF via `10.40.255.2` on `loop<VNI>`. The `p-transit` host TAP is attached to `br-fabric-ext` through the port's `bridge` binding field (`--bridge br-fabric-ext`).
 
 On the `arca-router` side, configure the inside/outside interfaces, static route to the VPC CIDR, and NAT44, for example:
 
@@ -201,6 +202,22 @@ set routing-options static route 10.40.0.0/16 next-hop 10.40.255.1
 set forwarding-options nat44 inside-interface ge-0/0/0
 set forwarding-options nat44 outside-interface ge-0/0/1
 set forwarding-options nat44 pool-address 10.99.0.100
+```
+
+Install and run `fabric-router-agent` on the arca-router VM (systemd unit in `deploy/systemd/`):
+
+```bash
+sudo install -m 0755 bin/fabric-router-agent /usr/local/bin/
+sudo tee /etc/arca-fabric/router-agent.env >/dev/null <<'EOF'
+FABRIC_CONTROLLER=http://192.168.1.37:8080
+FABRIC_TOKEN=change-me
+FABRIC_OUTSIDE_ADDRESS=10.99.0.2/24
+FABRIC_OUTSIDE_GATEWAY=10.99.0.1
+FABRIC_NAT_POOL=10.99.0.100
+FABRIC_POLL=2s
+EOF
+sudo install -m 0644 deploy/systemd/arca-fabric-router-agent.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now arca-fabric-router-agent
 ```
 
 See [docs/lab.md](docs/lab.md) for the verified lab topology and results.

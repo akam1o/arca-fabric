@@ -11,7 +11,8 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 `v0.3.0` をタグ付け済みです。ロードマップの最初の 3 マイルストーンに加え、`arca-router` を使った外部ゲートウェイの初期スライスを実装しています。
 
 - VPC のトランジット Subnet を `arca-router` の内側インターフェースへ接続する `Gateway` リソース。エージェントが VPC VRF にルータ経由のデフォルトルートを設定します。
-- `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。
+- `fabric-router-agent` が arca-router VM 上で `/v1/router/desired` を読み、ルータの全設定を生成し、`arca` の候補検証とコミット（`restore configuration` + `commit check` + `commit`）で適用します。
+- `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
 - ノードごとの目標状態を FD.io VPP に反映するエージェント
@@ -189,7 +190,7 @@ $F port create p-transit --subnet transit --ip 10.40.255.3 --node node1 --type k
 $F gateway create gw1 --vpc vpc-a --transit-subnet transit --router-ip 10.40.255.2
 ```
 
-ルータの内側インターフェースは `10.40.255.2/29`、Fabric のゲートウェイ BVI は `10.40.255.1/29` を使用します。Fabric エージェントは VPC VRF に `0.0.0.0/0 table <vpc-vrf> via 10.40.255.2 loop<VNI>` を設定します。`p-transit` のホスト TAP はルータ向け NIC にブリッジします（ラボでは `br-fabric-ext` 経由）。
+ルータの内側インターフェースは `10.40.255.2/29`、Fabric のゲートウェイ BVI は `10.40.255.1/29` を使用します。Fabric エージェントは VPC VRF に `0.0.0.0/1` と `128.0.0.0/1` の 2 本のハーフルートを `10.40.255.2`（`loop<VNI>`）向けに設定します。`p-transit` のホスト TAP は Port の `bridge` フィールド（`--bridge br-fabric-ext`）で `br-fabric-ext` に接続します。
 
 `arca-router` 側では内側／外側インターフェース、VPC CIDR への静的ルート、NAT44 を設定します。
 
@@ -201,6 +202,22 @@ set routing-options static route 10.40.0.0/16 next-hop 10.40.255.1
 set forwarding-options nat44 inside-interface ge-0/0/0
 set forwarding-options nat44 outside-interface ge-0/0/1
 set forwarding-options nat44 pool-address 10.99.0.100
+```
+
+arca-router VM に `fabric-router-agent` をインストールして実行します（systemd ユニットは `deploy/systemd/`）。
+
+```bash
+sudo install -m 0755 bin/fabric-router-agent /usr/local/bin/
+sudo tee /etc/arca-fabric/router-agent.env >/dev/null <<'EOF'
+FABRIC_CONTROLLER=http://192.168.1.37:8080
+FABRIC_TOKEN=change-me
+FABRIC_OUTSIDE_ADDRESS=10.99.0.2/24
+FABRIC_OUTSIDE_GATEWAY=10.99.0.1
+FABRIC_NAT_POOL=10.99.0.100
+FABRIC_POLL=2s
+EOF
+sudo install -m 0644 deploy/systemd/arca-fabric-router-agent.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now arca-fabric-router-agent
 ```
 
 検証したラボ構成と結果は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。

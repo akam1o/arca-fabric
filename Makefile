@@ -6,6 +6,7 @@ build:
 	go build -o bin/fabric-agent ./cmd/fabric-agent
 	go build -o bin/fabricctl ./cmd/fabricctl
 	go build -o bin/fabric-cni ./cmd/fabric-cni
+	go build -o bin/fabric-router-agent ./cmd/fabric-router-agent
 
 test:
 	go test ./...

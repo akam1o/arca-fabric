@@ -571,9 +571,12 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 		if req.Binding.NetNS != "" || req.Binding.IfName != "" {
 			return nil, fmt.Errorf("%w: netns and ifname are only valid for binding type netns", ErrInvalid)
 		}
+		if req.Binding.Bridge != "" && (len(req.Binding.Bridge) > 15 || strings.ContainsAny(req.Binding.Bridge, "/ \t\n")) {
+			return nil, fmt.Errorf("%w: invalid bridge name %q", ErrInvalid, req.Binding.Bridge)
+		}
 	case "vhost":
-		if req.Binding.NetNS != "" || req.Binding.IfName != "" {
-			return nil, fmt.Errorf("%w: netns and ifname are only valid for binding type netns", ErrInvalid)
+		if req.Binding.NetNS != "" || req.Binding.IfName != "" || req.Binding.Bridge != "" {
+			return nil, fmt.Errorf("%w: netns, ifname, and bridge are not valid for binding type vhost", ErrInvalid)
 		}
 	default:
 		return nil, fmt.Errorf("%w: binding type must be netns, kvm, or vhost", ErrInvalid)
@@ -753,6 +756,33 @@ func subnetBlackholes(st *model.State, subnet *model.Subnet) []string {
 	return out
 }
 
+func BuildRouterDesired(st *model.State) (*model.RouterDesired, error) {
+	ids := make([]string, 0, len(st.Gateways))
+	for id := range st.Gateways {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := &model.RouterDesired{Revision: st.Revision, Gateways: make([]model.RouterGatewayDesired, 0, len(ids))}
+	for _, id := range ids {
+		gw := st.Gateways[id]
+		vpc := st.VPCs[gw.VPCID]
+		sn := st.Subnets[gw.TransitSubnetID]
+		if vpc == nil || sn == nil {
+			continue
+		}
+		prefix, _ := netip.ParsePrefix(sn.CIDR)
+		out.Gateways = append(out.Gateways, model.RouterGatewayDesired{
+			ID:              gw.ID,
+			VPCID:           gw.VPCID,
+			VPCCIDR:         vpc.CIDR,
+			TransitCIDR:     sn.CIDR,
+			RouterIP:        gw.RouterIP,
+			FabricGatewayIP: gatewayFor(prefix).String(),
+		})
+	}
+	return out, nil
+}
+
 func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, error) {
 	node, ok := st.Nodes[nodeName]
 	if !ok {
@@ -858,6 +888,7 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			TapName:     tapName,
 			NetNS:       p.Binding.NetNS,
 			BindingType: p.Binding.Type,
+			Bridge:      p.Binding.Bridge,
 			VhostSocket: vhostSocket,
 			MTU:         model.DefaultMTU,
 			EnforceSG:   enforceSG,

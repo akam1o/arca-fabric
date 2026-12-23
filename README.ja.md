@@ -6,9 +6,9 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 全体計画は [ROADMAP.ja.md](ROADMAP.ja.md) を参照してください。
 
-## 現在の状態: v0.2 ラボ
+## 現在の状態: v0.3 ラボ
 
-ロードマップの最初の 2 マイルストーンを実装しています。
+ロードマップの最初の 3 マイルストーンを実装しています。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
 - ノードごとの目標状態を FD.io VPP に反映するエージェント
@@ -17,11 +17,12 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - VPP ACL の `permit+reflect` を使った、Port TAP 単位のステートフル Security Group
 - `local` と `blackhole` を扱う Subnet ごとの Route Table
 - VNI／ブリッジドメインと VPC VRF で分離された、異なる VPC 間での IPv4 CIDR 重複
-- `netns`（ラボ用エンドポイント）と `kvm`（QEMU 用ホスト TAP）を扱う共通 `Port` モデル
+- `netns`（ラボ用エンドポイント／CNI Pod 名前空間）、`kvm`（ホスト TAP）、`vhost`（QEMU vhost-user）を扱う共通 `Port` モデル
+- Multus セカンダリネットワーク用の `fabric-cni` CNI プラグイン（ADD/DEL/CHECK、冪等な DEL、失敗時のロールバック）
 - `fabricctl` CLI と systemd ユニット
-- Debian 13 の 2 VM、VPP 26.10 で検証済み。v0.1 の通信・分離・復旧に加え、Subnet 間ルーティング、ステートフルな許可・拒否・戻り通信、Security Group 更新、Route Table の blackhole、VRF 分離を確認しています。詳細は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
+- Debian 13 の 2 VM、VPP 26.10 で検証済み。v0.1 の通信・分離・復旧、v0.2 の Subnet 間ルーティング・Security Group・Route Table・VRF 分離、v0.3 の k3s + Multus による Pod 通信と同じ VPC への KVM vhost-user VM 接続を確認しています。詳細は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
 
-エージェントはまだ FRR と BGP EVPN を使用しません。Floating IP、外部ゲートウェイ、VPC Peering、Kubernetes CNI は今後のマイルストーンです。
+Fabric のデータプレーンはまだ FRR、BGP EVPN、`arca-router` を使用しません。v0.4／v0.5 で対応予定です。
 
 ## アーキテクチャ
 
@@ -43,7 +44,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 - VPC ごとに VPP の VRF テーブルを割り当てます。Subnet ごとに一意の VNI、VPP ブリッジドメイン、分散ゲートウェイとして使うループバック BVI を作成します。
 - ある VPC に Port を持つ Compute は、その VPC の VRF と、稼働する全 Subnet のゲートウェイ BVI を作成します。VXLAN トンネルはその VPC に参加する全ノード間に張ります。
-- Port は VPP TAP インターフェースとして作成します。`netns` は専用ネットワーク名前空間内で設定し、`kvm` はホスト名前空間に残して QEMU に渡します。
+- Port は VPP TAP インターフェースとして作成します。`netns` は専用ネットワーク名前空間内で設定し、`kvm` はホスト名前空間に残し、`vhost` は QEMU 用の VPP vhost-user サーバソケットを作成します。
 - Security Group はステートフルな VPP ACL に変換します。Egress ルールは TAP input、Ingress ルールは TAP output に適用し、一致しない通信は拒否します。
 - Route Table は Subnet ごとに持ちます。`blackhole` ルートは許可ルールより先に TAP input の拒否ルールへ変換します。`local` ルートは VPC CIDR を表します。
 - エージェントは予約範囲の VPP オブジェクトを管理します。TAP ID は 1000 以降、VRF テーブルは 1000 以降、ブリッジドメイン／VNI とゲートウェイループバックは 10000 以降、netns 名は `fabric-` で始まります。
@@ -57,7 +58,7 @@ make test
 make build
 ```
 
-`bin/` に `fabric-controller`、`fabric-agent`、`fabricctl` が生成されます。
+`bin/` に `fabric-controller`、`fabric-agent`、`fabricctl`、`fabric-cni` が生成されます。
 
 ## デプロイ
 
@@ -120,15 +121,17 @@ $F port create vm-a2 --subnet sub-a --ip 10.0.1.11 --node node2 --type netns
 sudo ip netns exec fabric-1000 ping -c 2 10.0.1.11
 ```
 
-QEMU 仮想マシンには `--type kvm` で Port を作成します。エージェントは `fabric<TapID>` というホスト TAP を作成し、Port の VNI にブリッジ接続します。
+QEMU 仮想マシンには `--type vhost` で Port を作成します。エージェントは `/run/vpp/fabric-vhost-<TapID>.sock` に VPP の vhost-user サーバソケットを作成し、インターフェースを Port の VNI にブリッジ接続します。VPP がゲストメモリをマップするため、共有メモリバックエンドが必要です。
 
 ```bash
-qemu-system-x86_64 ... \
-  -netdev tap,id=net0,ifname=fabric1005,script=no,downscript=no \
-  -device virtio-net-pci,netdev=net0,mac=02:00:00:00:03:ed
+qemu-system-x86_64 -enable-kvm -cpu host -m 256M \
+  -object memory-backend-memfd,id=mem,size=256M,share=on -numa node,memdev=mem \
+  -chardev socket,id=char0,path=/run/vpp/fabric-vhost-1073.sock \
+  -netdev vhost-user,chardev=char0,id=net0 \
+  -device virtio-net-pci,netdev=net0,mac=02:00:00:00:04:31 ...
 ```
 
-ゲスト NIC には Port の MAC アドレスを設定し、ゲストの MTU を 1450 に設定してください。
+ゲスト NIC には Port の MAC アドレスを設定し、ゲストの MTU を 1450 に設定してください。`--type kvm` は確認用のホスト TAP `fabric<TapID>` を作成しますが、VPP が保持する TAP を QEMU が直接開くと `Device or resource busy` になるため、実運用の QEMU 接続には `vhost` を使用します。
 
 ## ルーティング、Security Group、Route Table
 
@@ -158,6 +161,20 @@ $F subnet create restricted --vpc vpc-a --cidr 10.0.3.0/24 --route-table rt-bloc
 
 CLI のルール形式は `protocol:port[-port]:cidr` のカンマ区切りです。プロトコルは `tcp`、`udp`、`icmp`、`all`、TCP/UDP のポート `0` は全ポートを意味します。Security Group の更新は全ルールの置換です。Security Group を付けない Port は v0.1 と同じく全通信を許可します。
 
+## Kubernetes CNI（Multus）
+
+`fabric-cni` は CNI の ADD/DEL/CHECK/VERSION を実装します。Pod の接続ごとに Port を作成し、Pod の netns を `/var/run/netns` 配下の名前付きエイリアスへバインドマウントし、エージェントの適用リビジョンを待ってインターフェースと IP の結果を返します。DEL は冪等で IP を再利用可能にし、ADD が失敗した場合は Port とエイリアスをロールバックします。
+
+コンテナランタイムが CNI バイナリを探す場所にプラグインを配置します。k3s の例:
+
+```bash
+sudo install -m 0755 bin/fabric-cni /var/lib/rancher/k3s/data/cni/fabric-cni
+```
+
+`deploy/kubernetes/` の NetworkAttachmentDefinition 例をトークンと Subnet を置き換えて適用し、Pod の配置ノードに応じて `k8s.v1.cni.cncf.io/networks: fabric-node1` または `fabric-node2` をアノテーションに指定します。プラグインが作成する名前付きエイリアスをエージェントから参照できるよう、Multus にはホストの `/run/netns` をマウントする必要があります。
+
+Kubernetes なしでも `scripts/e2e-cni.sh` で CNI プラグインを直接検証できます。
+
 ## API
 
 トークンを設定した場合、`/healthz` 以外のエンドポイントは `Authorization: Bearer <token>` が必要です。
@@ -172,6 +189,7 @@ CLI のルール形式は `protocol:port[-port]:cidr` のカンマ区切りで�
 | POST/GET, DELETE | `/v1/vpcs`, `/v1/vpcs/{id}` | VPC |
 | POST/GET, DELETE | `/v1/subnets`, `/v1/subnets/{id}` | Subnet と VNI 割り当て |
 | POST/GET, DELETE | `/v1/ports`, `/v1/ports/{id}` | Port、IPAM、Security Group の関連付け |
+| GET | `/v1/nodes/{node}`, `/v1/subnets/{id}`, `/v1/ports/{id}` | CNI プラグインが使う単一リソース取得 |
 | POST/GET, PUT, DELETE | `/v1/security-groups`, `/v1/security-groups/{id}` | ステートフル Security Group |
 | POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Subnet ごとの local／blackhole Route Table |
 | GET | `/v1/state` | コントローラの全状態 |
@@ -184,10 +202,13 @@ CLI のルール形式は `protocol:port[-port]:cidr` のカンマ区切りで�
 FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 ```
 
-## 既知の制限（v0.2）
+## 既知の制限（v0.3）
 
-- IPv4 のみ。外部ゲートウェイ、Floating IP、VPC Peering、Kubernetes CNI は未実装です。
-- Subnet ごとの静的な VXLAN フルメッシュです。FRR／BGP EVPN は未導入です。
+- IPv4 のみ。外部ゲートウェイ、Floating IP、VPC Peering は未実装です。
+- Subnet ごとの静的な VXLAN フルメッシュです。FRR／BGP EVPN は未導入で、Fabric のデータプレーンはまだ `arca-router` を使用しません。
+- CNI は Multus 経由のセカンダリネットワークです。Pod のクラスタ通信には別途プライマリ CNI が必要です。
+- プラグインが Fabric ノード名を設定から受け取るため、NetworkAttachmentDefinition はノードごと（`fabric-node1`／`fabric-node2`）に分かれています。ラボではノードに応じた NAD の選択は手動です。
+- QEMU 接続は共有ゲストメモリを使う `vhost`（vhost-user）です。旧 `kvm`／TAP バインディングは QEMU に直接接続できません。
 - ゲートウェイ IP は Subnet 内で共通ですが、ゲートウェイ MAC は L2 VXLAN の MAC 移動によるドロップを避けるためノードごとに異なります。Anycast ゲートウェイ MAC は今後対応します。
 - 目標状態が変わるたびに、そのノードの管理対象 VPP オブジェクトを再作成するため通信が一時的に中断します。既存の `netns` は保持するため、ポリシー更新でテナントプロセスは停止しません。
 - Route Table のターゲットは `local` と `blackhole` のみです。blackhole は Subnet 専用 VRF ではなく Port TAP の input ACL で適用します。

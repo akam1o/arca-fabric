@@ -448,7 +448,7 @@ func runPort(c *client, action string, args []string) error {
 		ip := fs.String("ip", "", "fixed IPv4 address (optional)")
 		mac := fs.String("mac", "", "fixed MAC address (optional)")
 		node := fs.String("node", "", "compute node")
-		typ := fs.String("type", "netns", "binding type: netns or kvm")
+		typ := fs.String("type", "netns", "binding type: netns, kvm, or vhost")
 		netns := fs.String("netns", "", "network namespace name for type=netns")
 		name := fs.String("name", "", "display name")
 		sgs := fs.String("sg", "", "comma-separated security group ids")
@@ -457,7 +457,7 @@ func runPort(c *client, action string, args []string) error {
 			return err
 		}
 		if len(pos) != 1 || *subnet == "" || *node == "" {
-			return fmt.Errorf("usage: fabricctl port create <id> --subnet <subnet> --node <node> [--ip IP] [--mac MAC] [--type netns|kvm] [--netns NAME] [--sg SG1,SG2]")
+			return fmt.Errorf("usage: fabricctl port create <id> --subnet <subnet> --node <node> [--ip IP] [--mac MAC] [--type netns|kvm|vhost] [--netns NAME] [--sg SG1,SG2]")
 		}
 		binding := map[string]any{"type": *typ, "node": *node}
 		if *netns != "" {

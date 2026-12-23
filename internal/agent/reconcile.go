@@ -17,6 +17,7 @@ var (
 	vxlanLineRE = regexp.MustCompile(`src (\S+) dst (\S+).*vni (\d+)`)
 	tapNameRE   = regexp.MustCompile(`^tap(\d+)$`)
 	loopNameRE  = regexp.MustCompile(`^loop(\d+)$`)
+	vhostIfRE   = regexp.MustCompile(`^VirtualEthernet\d+/\d+/\d+$`)
 	bdLineRE    = regexp.MustCompile(`^\s*(\d+)\s+\d+\s+`)
 	linkNameRE  = regexp.MustCompile(`^\d+:\s+([^:@]+)`)
 	aclIndexRE  = regexp.MustCompile(`^acl-index (\d+)`)
@@ -128,7 +129,17 @@ func (a *Agent) IsApplied(ctx context.Context, d *model.NodeDesired) (bool, erro
 			haveIf[fields[0]] = true
 		}
 	}
+	var vhostOut string
 	for _, p := range d.Ports {
+		if p.BindingType == "vhost" {
+			if vhostOut == "" {
+				vhostOut, _ = a.vpp(ctx, "show", "vhost-user")
+			}
+			if !strings.Contains(vhostOut, p.VhostSocket) {
+				return false, nil
+			}
+			continue
+		}
 		if !haveIf[fmt.Sprintf("tap%d", p.TapID)] {
 			return false, nil
 		}
@@ -286,6 +297,29 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 			return fmt.Errorf("port %s references subnet %s with no desired subnet", p.ID, p.SubnetID)
 		}
 		vniStr := strconv.Itoa(vni)
+		if p.BindingType == "vhost" {
+			if p.VhostSocket == "" {
+				return fmt.Errorf("port %s has empty vhost socket", p.ID)
+			}
+			out, err := a.vpp(ctx, "create", "vhost-user", "socket", p.VhostSocket, "server", "hwaddr", p.MAC)
+			if err != nil {
+				return err
+			}
+			vppIf := firstLine(out)
+			if vppIf == "" || strings.Contains(vppIf, " ") {
+				return fmt.Errorf("unexpected vhost-user interface name %q", vppIf)
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "mtu", strconv.Itoa(p.MTU), vppIf); err != nil {
+				return err
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "state", vppIf, "up"); err != nil {
+				return err
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", vppIf, vniStr); err != nil {
+				return err
+			}
+			continue
+		}
 		args := []string{"create", "tap", "id", strconv.Itoa(p.TapID)}
 		if p.BindingType == "netns" {
 			if p.NetNS == "" {
@@ -488,8 +522,13 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 			if id >= model.FirstVNI {
 				a.vppIgnore(ctx, "delete", "loopback", "interface", "intfc", fields[0])
 			}
+			continue
+		}
+		if vhostIfRE.MatchString(fields[0]) {
+			a.vppIgnore(ctx, "delete", "vhost-user", fields[0])
 		}
 	}
+	_, _ = a.Runner.Run(ctx, "sh", "-c", "rm -f /run/vpp/fabric-vhost-*.sock")
 
 	// Delete managed bridge domains.
 	out, _ = a.vpp(ctx, "show", "bridge-domain")

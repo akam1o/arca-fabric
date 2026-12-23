@@ -484,12 +484,22 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 		if req.Binding.NetNS != "" && (!strings.HasPrefix(req.Binding.NetNS, "fabric-") || len(req.Binding.NetNS) > 63) {
 			return nil, fmt.Errorf("%w: netns must start with fabric- and be at most 63 characters", ErrInvalid)
 		}
+		if req.Binding.IfName == "" {
+			req.Binding.IfName = "eth0"
+		}
+		if len(req.Binding.IfName) > 15 || strings.ContainsAny(req.Binding.IfName, "/ \t\n") || req.Binding.IfName == "." || req.Binding.IfName == ".." {
+			return nil, fmt.Errorf("%w: invalid interface name %q", ErrInvalid, req.Binding.IfName)
+		}
 	case "kvm":
-		if req.Binding.NetNS != "" {
-			return nil, fmt.Errorf("%w: netns is only valid for binding type netns", ErrInvalid)
+		if req.Binding.NetNS != "" || req.Binding.IfName != "" {
+			return nil, fmt.Errorf("%w: netns and ifname are only valid for binding type netns", ErrInvalid)
+		}
+	case "vhost":
+		if req.Binding.NetNS != "" || req.Binding.IfName != "" {
+			return nil, fmt.Errorf("%w: netns and ifname are only valid for binding type netns", ErrInvalid)
 		}
 	default:
-		return nil, fmt.Errorf("%w: binding type must be netns or kvm", ErrInvalid)
+		return nil, fmt.Errorf("%w: binding type must be netns, kvm, or vhost", ErrInvalid)
 	}
 
 	sgIDs := make([]string, 0, len(req.SecurityGroupIDs))
@@ -715,8 +725,14 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 		}
 		prefix, _ := netip.ParsePrefix(subnet.CIDR)
 		tapName := fmt.Sprintf("fabric%d", p.TapID)
+		vhostSocket := ""
 		if p.Binding.Type == "netns" {
-			tapName = "eth0"
+			tapName = p.Binding.IfName
+			if tapName == "" {
+				tapName = "eth0"
+			}
+		} else if p.Binding.Type == "vhost" {
+			vhostSocket = fmt.Sprintf("/run/vpp/fabric-vhost-%d.sock", p.TapID)
 		}
 		enforceSG := len(p.SecurityGroupIDs) > 0
 		var ingress, egress []model.SGRule
@@ -747,6 +763,7 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			TapName:     tapName,
 			NetNS:       p.Binding.NetNS,
 			BindingType: p.Binding.Type,
+			VhostSocket: vhostSocket,
 			MTU:         model.DefaultMTU,
 			EnforceSG:   enforceSG,
 			Ingress:     ingress,

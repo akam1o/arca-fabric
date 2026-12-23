@@ -1,8 +1,8 @@
-# 2 ノードでのラボ検証（v0.1・v0.2）
+# 2 ノードでのラボ検証（v0.1・v0.2・v0.3）
 
 [English](lab.md) | 日本語
 
-2026-12-23 に、Debian 13 の 2 VM と FD.io VPP 26.10 で検証しました。v0.1 の記録の後に v0.2 の追記があります。
+2026-12-23 に、Debian 13 の 2 VM と FD.io VPP 26.10 で検証しました。v0.1 の記録の後に v0.2、v0.3 の追記があります。
 
 ## 環境
 
@@ -99,6 +99,52 @@ VPC D (10.30.0.0/16), VRF 1001, VPC C と同じ Subnet／CIDR
 | VPC D: d1 から VPC C 専用の `10.30.2.11` へ ping | 拒否（VRF／VNI 分離） |
 
 Phase 2 後の VPP には、各ノードに VRF テーブル `1000`／`1001`、Subnet ごとのゲートウェイループバック、双方向の VXLAN トンネル、Port TAP のステートフル ACL が存在します。`scripts/e2e.sh` は終了時に作成した Port、Subnet、Route Table、Security Group、VPC、テナントを削除します。
+
+## v0.3 の追記: CNI、Multus、KVM vhost-user
+
+### ソフトウェア
+
+| コンポーネント | バージョン |
+|---|---|
+| k3s | v1.37.4+k3s1（node1 が server、node2 が agent） |
+| Multus | rke2-multus chart、hardened-multus-cni v4.3.2 |
+| CNI プラグイン | 本リポジトリの `fabric-cni` |
+| QEMU | 10.0.13、KVM 有効、`vhost-user` NIC |
+| ゲスト | Debian 6.12.121 カーネル + busybox の最小 initramfs |
+
+### CNI 単体確認
+
+`scripts/e2e-cni.sh` は Kubernetes なしで、2 つの名前空間を Pod の代わりに使って確認します。
+
+- node1 と node2 で ADD し、それぞれ `net1` と `10.50.1.0/24` の一意な IP を返す
+- CNI エンドポイント間のノード間 ping が成功する
+- Port が存在する間は CHECK が成功する
+- DEL を 2 回実行しても成功し、次の ADD で解放された IP が再利用される
+- 存在しない Subnet を指定した ADD は失敗し、Port を残さない
+
+### Kubernetes + Multus
+
+- 両ノードの `/var/lib/rancher/k3s/data/cni/fabric-cni` に `fabric-cni` を配置しました。
+- Multus DaemonSet にホストの `/run/netns` を `/var/run/netns` と `/run/netns` へマウントするパッチを入れました。プラグインが Pod サンドボックスの名前付き名前空間エイリアスを作成し、Fabric エージェントがそのエイリアスを設定するためです。
+- ノードごとの NetworkAttachmentDefinition `fabric-node1` と `fabric-node2` が同じ Fabric Subnet を使用します。
+- node1 の Pod `fabric-pod-1` は `net1 10.40.1.4/24`、node2 の Pod `fabric-pod-2` は `net1 10.40.1.5/24` を取得しました。
+- `kubectl exec fabric-pod-1 -- ping 10.40.1.5` がノード間で 3/3 成功しました。
+
+### 同じ VPC への KVM VM 接続
+
+- `10.40.1.50` に `type: vhost` の Port を作成しました。
+- VPP は `/run/vpp/fabric-vhost-<tap_id>.sock` に vhost-user サーバソケットを作成しました。
+- QEMU は `-object memory-backend-memfd,id=mem,size=256M,share=on -numa node,memdev=mem` と `-netdev vhost-user,chardev=char0,id=net0` で接続しました。VPP が virtio リングをマップするため、共有ゲストメモリが必要です。
+- ゲストは `10.40.1.50/24` とデフォルトゲートウェイ `10.40.1.1` を設定しました。
+- `fabric-pod-1`（node1）から VM への ping: 3/3 応答。
+- `fabric-pod-2`（node2）から VM への ping: Fabric VXLAN を越えて 3/3 応答。
+
+### v0.3 の補足
+
+- 旧 `kvm` バインディングはホスト TAP を作成しますが、VPP が保持する TAP を QEMU が直接開くと `Device or resource busy` になります。実際の QEMU ゲストには `type: vhost` を使用してください。
+- Multus は独自のマウント名前空間内で CNI プラグインを実行するため、DaemonSet にホストの netns ディレクトリのマウントが必要です。本ラボではパッチとして適用しています。
+- hardened Multus イメージには iproute2 がないため、`fabric-cni` はコンテナ内で `ip` を実行せず、コントローラの適用リビジョンを待って完了を判定します。
+- `arca-router` は v0.3 のデータプレーンでも未使用です。外部ゲートウェイ／NAT との統合は v0.5 のマイルストーンです。
 
 ## 補足
 

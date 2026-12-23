@@ -1,8 +1,8 @@
-# Two-node lab verification (v0.1 and v0.2)
+# Two-node lab verification (v0.1, v0.2 and v0.3)
 
 English | [日本語](lab.ja.md)
 
-Verified on 2026-12-23 with two Debian 13 VMs and FD.io VPP 26.10. The v0.1 section is preserved below; the v0.2 additions follow it.
+Verified on 2026-12-23 with two Debian 13 VMs and FD.io VPP 26.10. The v0.1 section is preserved below, followed by the v0.2 and v0.3 additions.
 
 ## Environment
 
@@ -99,6 +99,52 @@ VPC D (10.30.0.0/16), VRF 1001, same subnets/CIDRs as VPC C
 | VPC D: d1 ping VPC C-only `10.30.2.11` | blocked (VRF/VNI isolation) |
 
 VPP state after phase 2: each node has VRF tables `1000` and `1001`, per-subnet gateway loopbacks, bidirectional VXLAN tunnels, and stateful ACLs on port TAPs. `scripts/e2e.sh` removes all created ports, subnets, route tables, security groups, VPCs, and tenants on exit.
+
+## v0.3 additions: CNI, Multus and KVM vhost-user
+
+### Software
+
+| Component | Version |
+|---|---|
+| k3s | v1.37.4+k3s1 (server on node1, agent on node2) |
+| Multus | rke2-multus chart, hardened-multus-cni v4.3.2 |
+| CNI plugin | `fabric-cni` from this repository |
+| QEMU | 10.0.13, KVM enabled, `vhost-user` NIC |
+| Guest | Debian 6.12.121 kernel with a minimal busybox initramfs |
+
+### Direct CNI checks
+
+`scripts/e2e-cni.sh` runs without Kubernetes using two named namespaces as Pod stand-ins:
+
+- ADD on node1 and node2, each returning `net1` and a unique IP from `10.50.1.0/24`
+- cross-node ping between the two CNI endpoints
+- CHECK succeeds while the port exists
+- DEL succeeds twice; the next ADD reuses the released IP
+- ADD with a missing subnet fails and leaves no port behind
+
+### Kubernetes + Multus
+
+- `fabric-cni` installed in `/var/lib/rancher/k3s/data/cni/fabric-cni` on both nodes.
+- The Multus DaemonSet mounts the host `/run/netns` at `/var/run/netns` and `/run/netns` so the plugin can create a named namespace alias for the Pod sandbox; the alias is what the Fabric agent configures.
+- Per-node NetworkAttachmentDefinitions `fabric-node1` and `fabric-node2` use the same Fabric subnet.
+- Pod `fabric-pod-1` on node1 received `net1 10.40.1.4/24`; Pod `fabric-pod-2` on node2 received `net1 10.40.1.5/24`.
+- `kubectl exec fabric-pod-1 -- ping 10.40.1.5` succeeded 3/3 across nodes.
+
+### KVM VM in the same VPC
+
+- A port with binding `type: vhost` was created for `10.40.1.50`.
+- VPP created a vhost-user server socket at `/run/vpp/fabric-vhost-<tap_id>.sock`.
+- QEMU attached with `-object memory-backend-memfd,id=mem,size=256M,share=on -numa node,memdev=mem` and `-netdev vhost-user,chardev=char0,id=net0`; shared guest memory is required for VPP to map the virtio rings.
+- The guest configured `10.40.1.50/24` and default gateway `10.40.1.1`.
+- Ping from `fabric-pod-1` (node1) to the VM: 3/3 replies.
+- Ping from `fabric-pod-2` (node2) to the VM: 3/3 replies across the Fabric VXLAN.
+
+### Notes for v0.3
+
+- The old `kvm` binding creates a host TAP and is still useful for inspection, but QEMU cannot open the VPP-held TAP directly (`Device or resource busy`). Use `type: vhost` for real QEMU guests.
+- Multus runs CNI plugins inside its own mount namespace, so the DaemonSet must mount the host netns directory; the repository documents this as a lab patch.
+- `fabric-cni` waits for the controller's applied revision rather than running `ip` inside the Multus container, because the hardened Multus image has no iproute2.
+- `arca-router` is still not part of the dataplane in v0.3; external gateway/NAT integration remains the v0.5 milestone.
 
 ## Notes
 

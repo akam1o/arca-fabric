@@ -30,6 +30,7 @@ func (s *Server) routes() {
 	})
 	s.Mux.HandleFunc("POST /v1/nodes", s.handleCreateNode)
 	s.Mux.HandleFunc("GET /v1/nodes", s.handleListNodes)
+	s.Mux.HandleFunc("GET /v1/nodes/{node}", s.handleGetNode)
 	s.Mux.HandleFunc("POST /v1/nodes/{node}/status", s.handleNodeStatus)
 	s.Mux.HandleFunc("GET /v1/nodes/{node}/desired", s.handleNodeDesired)
 
@@ -43,10 +44,12 @@ func (s *Server) routes() {
 
 	s.Mux.HandleFunc("POST /v1/subnets", s.handleCreateSubnet)
 	s.Mux.HandleFunc("GET /v1/subnets", s.handleListSubnets)
+	s.Mux.HandleFunc("GET /v1/subnets/{id}", s.handleGetSubnet)
 	s.Mux.HandleFunc("DELETE /v1/subnets/{id}", s.handleDeleteSubnet)
 
 	s.Mux.HandleFunc("POST /v1/ports", s.handleCreatePort)
 	s.Mux.HandleFunc("GET /v1/ports", s.handleListPorts)
+	s.Mux.HandleFunc("GET /v1/ports/{id}", s.handleGetPort)
 	s.Mux.HandleFunc("DELETE /v1/ports/{id}", s.handleDeletePort)
 
 	s.Mux.HandleFunc("POST /v1/security-groups", s.handleCreateSecurityGroup)
@@ -115,6 +118,24 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	sortNodes(out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("node")
+	var out *model.Node
+	err := s.Store.View(func(st *model.State) error {
+		n, ok := st.Nodes[name]
+		if !ok {
+			return fmt.Errorf("%w: node %q", ErrNotFound, name)
+		}
+		out = n
+		return nil
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -283,6 +304,24 @@ func (s *Server) handleListSubnets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) handleGetSubnet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var out *model.Subnet
+	err := s.Store.View(func(st *model.State) error {
+		sn, ok := st.Subnets[id]
+		if !ok {
+			return fmt.Errorf("%w: subnet %q", ErrNotFound, id)
+		}
+		out = sn
+		return nil
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) handleDeleteSubnet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.Store.Update(func(st *model.State) error { return DeleteSubnet(st, id) })
@@ -322,6 +361,24 @@ func (s *Server) handleListPorts(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	sortPorts(out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleGetPort(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var out *model.Port
+	err := s.Store.View(func(st *model.State) error {
+		p, ok := st.Ports[id]
+		if !ok {
+			return fmt.Errorf("%w: port %q", ErrNotFound, id)
+		}
+		out = p
+		return nil
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

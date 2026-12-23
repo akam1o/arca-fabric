@@ -82,11 +82,13 @@ type Subnet struct {
 }
 
 type Binding struct {
-	// Type is "netns" for a tenant network namespace (lab endpoint) or "kvm"
-	// for a TAP left in the host namespace for QEMU.
-	Type  string `json:"type"`
-	Node  string `json:"node"`
-	NetNS string `json:"netns,omitempty"`
+	// Type is "netns" for a tenant network namespace (lab endpoint or a CNI
+	// pod namespace), "kvm" for a host TAP, or "vhost" for a QEMU vhost-user
+	// interface connected to a VPP socket.
+	Type   string `json:"type"`
+	Node   string `json:"node"`
+	NetNS  string `json:"netns,omitempty"`
+	IfName string `json:"ifname,omitempty"`
 }
 
 type Port struct {
@@ -181,6 +183,7 @@ type PortDesired struct {
 	TapName     string   `json:"tap_name"`
 	NetNS       string   `json:"netns,omitempty"`
 	BindingType string   `json:"binding_type"`
+	VhostSocket string   `json:"vhost_socket,omitempty"`
 	MTU         int      `json:"mtu"`
 	EnforceSG   bool     `json:"enforce_sg"`
 	Ingress     []SGRule `json:"ingress,omitempty"`

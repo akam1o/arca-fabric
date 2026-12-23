@@ -6,9 +6,9 @@ arca-fabric is a self-hosted VPC control plane and VPP data plane for KVM virtua
 
 See [ROADMAP.md](ROADMAP.md) for the full plan.
 
-## Current status: v0.2 lab
+## Current status: v0.3 lab
 
-The repository implements the first two milestones from the roadmap:
+The repository implements the first three milestones from the roadmap:
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
 - Agent that reconciles node-local desired state into FD.io VPP.
@@ -17,11 +17,12 @@ The repository implements the first two milestones from the roadmap:
 - Stateful security groups implemented with VPP ACL `permit+reflect` rules on each port TAP.
 - Per-subnet route tables with `local` and `blackhole` routes.
 - Overlapping IPv4 CIDRs across different VPCs, isolated by VNI/bridge domain and VPC VRF.
-- A shared `Port` model with `netns` (lab endpoint) and `kvm` (host TAP for QEMU) bindings.
+- A shared `Port` model with `netns` (lab endpoint and CNI Pod namespace), `kvm` (host TAP), and `vhost` (QEMU vhost-user) bindings.
+- `fabric-cni` CNI plugin for Multus secondary networks, with ADD/DEL/CHECK, idempotent deletion, and rollback on failure.
 - `fabricctl` CLI and systemd units.
-- Verified on two Debian 13 VMs with VPP 26.10: v0.1 connectivity/isolation/recovery plus cross-subnet routing, stateful allow/deny/return traffic, security-group updates, route-table blackholes, and VRF isolation. See [docs/lab.md](docs/lab.md).
+- Verified on two Debian 13 VMs with VPP 26.10: v0.1 connectivity/isolation/recovery, v0.2 cross-subnet routing/security groups/route tables/VRF isolation, and v0.3 k3s + Multus Pod networking plus a KVM vhost-user VM in the same VPC. See [docs/lab.md](docs/lab.md).
 
-FRR and BGP EVPN are not used by the agent yet. Floating IPs, external gateways, peering, and Kubernetes CNI are next on the roadmap.
+FRR, BGP EVPN, and `arca-router` integration are not used by the Fabric dataplane yet. They are planned for v0.4/v0.5.
 
 ## Architecture
 
@@ -43,7 +44,7 @@ FRR and BGP EVPN are not used by the agent yet. Floating IPs, external gateways,
 
 - Each VPC gets a VPP VRF table. Each subnet gets a unique VNI, a VPP bridge domain, and a loopback BVI used as the distributed gateway.
 - A compute node with any port in a VPC creates the VPC VRF and a gateway BVI for every active subnet in that VPC. VXLAN tunnels connect all nodes that participate in the VPC.
-- Ports are created as VPP TAP interfaces. `netns` ports are configured inside a dedicated network namespace; `kvm` ports are left in the host namespace for QEMU.
+- Ports are created as VPP TAP interfaces. `netns` ports are configured inside a dedicated network namespace; `kvm` ports are left in the host namespace; `vhost` ports are VPP vhost-user server sockets for QEMU.
 - Security groups are compiled to stateful VPP ACLs: egress rules on the TAP input, ingress rules on the TAP output. Unmatched traffic is denied when a port has a security group.
 - Route tables are per subnet. `blackhole` routes are compiled to deny rules on the TAP input, before any permit rule. `local` routes represent the VPC CIDR.
 - The agent owns VPP objects in reserved ranges: TAP IDs from 1000, VRF tables from 1000, bridge domains/VNIs and gateway loopbacks from 10000, and netns names prefixed with `fabric-`.
@@ -57,7 +58,7 @@ make test
 make build
 ```
 
-Binaries are written to `bin/`: `fabric-controller`, `fabric-agent`, and `fabricctl`.
+Binaries are written to `bin/`: `fabric-controller`, `fabric-agent`, `fabricctl`, and `fabric-cni`.
 
 ## Deploy
 
@@ -120,15 +121,17 @@ $F port create vm-a2 --subnet sub-a --ip 10.0.1.11 --node node2 --type netns
 sudo ip netns exec fabric-1000 ping -c 2 10.0.1.11
 ```
 
-For a QEMU VM, create a port with `--type kvm`. The agent creates a host TAP named `fabric<TapID>` and bridges it into the port's VNI. Attach it with:
+For a QEMU VM, create a port with `--type vhost`. The agent creates a VPP vhost-user server socket at `/run/vpp/fabric-vhost-<TapID>.sock` and bridges the interface into the port's VNI. Attach it with shared guest memory (required by VPP):
 
 ```bash
-qemu-system-x86_64 ... \
-  -netdev tap,id=net0,ifname=fabric1005,script=no,downscript=no \
-  -device virtio-net-pci,netdev=net0,mac=02:00:00:00:03:ed
+qemu-system-x86_64 -enable-kvm -cpu host -m 256M \
+  -object memory-backend-memfd,id=mem,size=256M,share=on -numa node,memdev=mem \
+  -chardev socket,id=char0,path=/run/vpp/fabric-vhost-1073.sock \
+  -netdev vhost-user,chardev=char0,id=net0 \
+  -device virtio-net-pci,netdev=net0,mac=02:00:00:00:04:31 ...
 ```
 
-Use the port's MAC address for the guest NIC and set the guest MTU to 1450.
+Use the port's MAC address for the guest NIC and set the guest MTU to 1450. The `--type kvm` binding creates a host TAP named `fabric<TapID>` for inspection, but QEMU cannot open a VPP-held TAP directly (`Device or resource busy`).
 
 ## Routing, security groups and route tables
 
@@ -158,6 +161,20 @@ $F subnet create restricted --vpc vpc-a --cidr 10.0.3.0/24 --route-table rt-bloc
 
 Rule syntax for the CLI is `protocol:port[-port]:cidr`, comma-separated. Protocols are `tcp`, `udp`, `icmp`, and `all`; `0` means all ports for TCP/UDP. Security-group updates replace the full rule set. A port with no security group allows all traffic, preserving v0.1 behavior.
 
+## Kubernetes CNI (Multus)
+
+`fabric-cni` implements the CNI ADD/DEL/CHECK/VERSION commands. It creates a Port for each Pod attachment, bind-mounts the Pod netns to a named namespace alias under `/var/run/netns`, waits for the agent to apply the desired revision, and returns the interface/IP result. DEL is idempotent and frees the IP for reuse; a failed ADD rolls back the Port and alias.
+
+Install the plugin where the container runtime looks for CNI binaries. On k3s:
+
+```bash
+sudo install -m 0755 bin/fabric-cni /var/lib/rancher/k3s/data/cni/fabric-cni
+```
+
+Apply the example NetworkAttachmentDefinitions in `deploy/kubernetes/` (replace the token and subnet), then annotate Pods with `k8s.v1.cni.cncf.io/networks: fabric-node1` or `fabric-node2` according to the node they run on. Multus must have the host `/run/netns` directory mounted so the plugin can create the named alias visible to the agent.
+
+The CNI plugin is also tested directly without Kubernetes by `scripts/e2e-cni.sh`.
+
 ## API
 
 All endpoints except `/healthz` require `Authorization: Bearer <token>` when a token is configured.
@@ -172,6 +189,7 @@ All endpoints except `/healthz` require `Authorization: Bearer <token>` when a t
 | POST/GET, DELETE | `/v1/vpcs`, `/v1/vpcs/{id}` | VPCs |
 | POST/GET, DELETE | `/v1/subnets`, `/v1/subnets/{id}` | Subnets and VNI allocation |
 | POST/GET, DELETE | `/v1/ports`, `/v1/ports/{id}` | Ports, IPAM, security-group attachments |
+| GET | `/v1/nodes/{node}`, `/v1/subnets/{id}`, `/v1/ports/{id}` | Single-resource reads used by the CNI plugin |
 | POST/GET, PUT, DELETE | `/v1/security-groups`, `/v1/security-groups/{id}` | Stateful security groups |
 | POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Per-subnet local/blackhole route tables |
 | GET | `/v1/state` | Full controller state |
@@ -184,10 +202,13 @@ All endpoints except `/healthz` require `Authorization: Bearer <token>` when a t
 FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 ```
 
-## Known limitations (v0.2)
+## Known limitations (v0.3)
 
-- IPv4 only; no external gateway, floating IP, VPC peering, or Kubernetes CNI yet.
-- Static VXLAN full-mesh per subnet; no FRR/BGP EVPN yet.
+- IPv4 only; no external gateway, floating IP, or VPC peering yet.
+- Static VXLAN full-mesh per subnet; no FRR/BGP EVPN yet. `arca-router` is not used by the Fabric dataplane yet.
+- CNI is a secondary network through Multus; Pods still need a primary CNI for cluster networking.
+- NetworkAttachmentDefinitions are node-specific (`fabric-node1`/`fabric-node2`) because the plugin takes the Fabric node name from its config; selecting a NAD by node is manual in the lab.
+- QEMU integration uses `vhost` (vhost-user) with shared guest memory; the legacy `kvm`/TAP binding cannot be attached directly to QEMU.
 - The gateway IP is shared per subnet, but the gateway MAC is node-specific to avoid L2 VXLAN MAC-move drops. Anycast gateway MAC is future work.
 - A desired-state change rebuilds managed VPP objects on that node and briefly interrupts traffic; existing `netns` namespaces are preserved so tenant processes survive policy updates.
 - Route tables support `local` and `blackhole` targets only. Blackholes are enforced on port TAP input ACLs, not by a separate per-subnet VRF.

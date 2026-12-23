@@ -437,6 +437,11 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 				if _, err := a.Runner.Run(ctx, "ip", "route", "replace", parts[0], "via", gw, "dev", p.TapName); err != nil {
 					return fmt.Errorf("set host route %s on %s: %w", hr, p.TapName, err)
 				}
+				// SNAT pod-to-service traffic that returns through this host TAP so
+				// conntrack can reverse the service DNAT on replies.
+				if _, err := a.Runner.Run(ctx, "iptables", "-t", "nat", "-C", "POSTROUTING", "-s", parts[0], "-d", parts[0], "-o", p.TapName, "-j", "MASQUERADE"); err != nil {
+					_, _ = a.Runner.Run(ctx, "iptables", "-t", "nat", "-A", "POSTROUTING", "-s", parts[0], "-d", parts[0], "-o", p.TapName, "-j", "MASQUERADE")
+				}
 			}
 		}
 	}

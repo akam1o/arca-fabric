@@ -257,7 +257,9 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 
 - KVM バインディングに `host_ip` と `host_routes` を追加しました。エージェントがホスト TAP 作成時に毎回適用するため、再適用後も設定が維持されます。
 - `p-svc`（`10.40.1.200`、node3、`type=kvm`、`host_ip=10.40.1.200/32`、`host_route=10.40.0.0/16=10.40.1.1`）により、node3 ホストから Fabric Pod への経路を確保しました。
-- kube-proxy に `--cluster-cidr=10.40.0.0/16` を設定すると API サーバーへの Service DNAT が動作し、CoreDNS が Ready になりました。CoreDNS への直接問い合わせで `kubernetes.default.svc.cluster.local` が `10.43.0.1` に解決されることを確認しました。ClusterIP `10.43.0.10:53` 経由の DNS はまだタイムアウトし、調査中です。
+- kube-proxy に `--cluster-cidr=10.40.0.0/16` を設定すると API サーバーへの Service DNAT が動作し、CoreDNS が Ready になりました。
+- エージェントが Pod／Service サブネット向けのホスト TAP MASQUERADE ルールを設定し、UDP Service DNAT の戻り通信を conntrack で逆変換できるようにしました。
+- 主 CNI の Pod から ClusterIP `10.43.0.10:53` 経由で `kubernetes.default.svc.cluster.local` が `10.43.0.1` に解決されることを確認しました（BusyBox の `nslookup` は FQDN でないと検索ドメインを補完しない場合があります）。
 
 ## 補足
 

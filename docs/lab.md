@@ -257,7 +257,9 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 
 - Added KVM binding fields `host_ip` and `host_routes`; the agent applies them whenever it creates the host TAP, so the configuration survives reconciles.
 - `p-svc` (`10.40.1.200`, node3, `type=kvm`, `host_ip=10.40.1.200/32`, `host_route=10.40.0.0/16=10.40.1.1`) gives the node3 host a Fabric path to Pods.
-- With kube-proxy `--cluster-cidr=10.40.0.0/16`, Service DNAT to the API server works, CoreDNS becomes Ready, and direct CoreDNS queries for `kubernetes.default.svc.cluster.local` resolve to `10.43.0.1`. DNS through ClusterIP `10.43.0.10:53` still times out and remains under investigation.
+- With kube-proxy `--cluster-cidr=10.40.0.0/16`, Service DNAT to the API server works and CoreDNS becomes Ready.
+- The agent also installs a host-TAP MASQUERADE rule for the pod/service subnet so conntrack can reverse UDP service DNAT replies.
+- Primary CNI Pod query through ClusterIP `10.43.0.10:53` resolves `kubernetes.default.svc.cluster.local` to `10.43.0.1`. (BusyBox `nslookup` without the FQDN search suffix may not append the cluster search domain.)
 
 ## Notes
 

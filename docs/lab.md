@@ -248,6 +248,11 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - `local-path-provisioner` received Fabric IP `10.40.1.11`; a test Pod `primary-pod` received `10.40.1.12` and reached Pod2 (`10.40.1.5`, node2 cluster) over Fabric EVPN (2/2 replies).
 - This verifies primary CNI Pod networking; Service CIDR/DNS, NetworkPolicy, and a real Neutron ML2 plugin remain for v0.7.0.
 
+## Neutron ML2 driver skeleton slice
+
+- Added `neutron/arca_ml2.py` with `ArcaMechanismDriver` methods for network/subnet/port create/delete/update post-commit events.
+- Exercised the driver directly with fake Neutron contexts against the live controller: created `ml2-net` (`10.45.0.0/16`), `ml2-sub` (`10.45.1.0/24`), and `ml2-port` (`10.45.1.10`, node3), verified the port via `/v2.0/ports/ml2-port`, then deleted all resources.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

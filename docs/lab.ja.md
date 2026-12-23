@@ -248,6 +248,11 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - `local-path-provisioner` が Fabric IP `10.40.1.11` を取得し、テスト Pod `primary-pod` が `10.40.1.12` を取得して、Fabric EVPN 経由で node2 クラスタの Pod2（`10.40.1.5`）へ到達しました（2/2 応答）。
 - 主 CNI としての Pod 通信は確認できました。Service CIDR／DNS、NetworkPolicy、実 Neutron ML2 プラグインは v0.7.0 向けの残課題です。
 
+## Neutron ML2 ドライバスケルトンスライス
+
+- `neutron/arca_ml2.py` に `ArcaMechanismDriver` を追加し、network/subnet/port の create/delete/update post-commit イベントを実装しました。
+- 実コントローラに対してフェイクの Neutron コンテキストでドライバを直接実行し、`ml2-net`（`10.45.0.0/16`）、`ml2-sub`（`10.45.1.0/24`）、`ml2-port`（`10.45.1.10`、node3）を作成しました。`/v2.0/ports/ml2-port` で確認後、全リソースを削除しました。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

@@ -150,7 +150,9 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateNodeReq struct {
-	ManagementIP string `json:"management_ip"`
+	ManagementIP string `json:"management_ip,omitempty"`
+	UnderlayIP   string `json:"underlay_ip,omitempty"`
+	PrefixLen    int    `json:"prefix_len,omitempty"`
 }
 
 func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +165,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	var out *model.Node
 	err := s.Store.Update(func(st *model.State) error {
 		var err error
-		out, err = UpdateNodeManagement(st, name, req.ManagementIP)
+		out, err = UpdateNode(st, name, req.ManagementIP, req.UnderlayIP, req.PrefixLen)
 		return err
 	})
 	if err != nil {

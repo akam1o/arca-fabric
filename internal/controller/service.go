@@ -98,16 +98,36 @@ func CreateNodeWithManagement(st *model.State, name, underlayIP, managementIP st
 	return n, nil
 }
 
-func UpdateNodeManagement(st *model.State, name, managementIP string) (*model.Node, error) {
+func UpdateNode(st *model.State, name, managementIP, underlayIP string, prefixLen int) (*model.Node, error) {
 	n, ok := st.Nodes[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: node %q", ErrNotFound, name)
 	}
-	ip, err := netip.ParseAddr(managementIP)
-	if err != nil || !ip.Is4() {
-		return nil, fmt.Errorf("%w: invalid management IP %q", ErrInvalid, managementIP)
+	if managementIP != "" {
+		ip, err := netip.ParseAddr(managementIP)
+		if err != nil || !ip.Is4() {
+			return nil, fmt.Errorf("%w: invalid management IP %q", ErrInvalid, managementIP)
+		}
+		n.ManagementIP = ip.String()
 	}
-	n.ManagementIP = ip.String()
+	if underlayIP != "" {
+		ip, err := netip.ParseAddr(underlayIP)
+		if err != nil || !ip.Is4() {
+			return nil, fmt.Errorf("%w: invalid underlay IP %q", ErrInvalid, underlayIP)
+		}
+		for _, other := range st.Nodes {
+			if other.Name != name && other.UnderlayIP == ip.String() {
+				return nil, fmt.Errorf("%w: underlay IP %s is already used by node %q", ErrConflict, ip, other.Name)
+			}
+		}
+		n.UnderlayIP = ip.String()
+	}
+	if prefixLen != 0 {
+		if prefixLen < 8 || prefixLen > 30 {
+			return nil, fmt.Errorf("%w: prefix_len must be 8..30", ErrInvalid)
+		}
+		n.PrefixLen = prefixLen
+	}
 	return n, nil
 }
 
@@ -983,6 +1003,14 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 		}
 		if evpn.RouterID == "" {
 			evpn.RouterID = node.UnderlayIP
+		}
+		nodeNames := make([]string, 0, len(st.Nodes))
+		for name := range st.Nodes {
+			nodeNames = append(nodeNames, name)
+		}
+		sort.Strings(nodeNames)
+		if len(nodeNames) > 0 {
+			evpn.HubVTEP = st.Nodes[nodeNames[0]].UnderlayIP
 		}
 		for _, n := range st.Nodes {
 			if n.Name == nodeName || n.ManagementIP == "" {

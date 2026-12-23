@@ -167,6 +167,7 @@ type EVPNDesired struct {
 	Enabled   bool       `json:"enabled"`
 	ASN       int        `json:"asn"`
 	LocalVTEP string     `json:"local_vtep"`
+	HubVTEP   string     `json:"hub_vtep"`
 	RouterID  string     `json:"router_id"`
 	UpdateSrc string     `json:"update_source"`
 	Peers     []EVPNPeer `json:"peers"`

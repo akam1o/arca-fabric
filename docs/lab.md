@@ -195,7 +195,17 @@ The router VM's default route on its management NIC (`eth0`) was removed for the
 - Pod-to-Pod (`10.40.1.5` to `10.40.1.4`) and Pod-to-outside (`10.40.1.5` to `10.99.0.1` through the arca-router gateway) worked with EVPN-discovered tunnels.
 - Stopping FRR on node2 withdrew its Type 3 routes; node1 removed both VPP tunnels and Pod-to-Pod failed. Starting FRR again restored both tunnels and connectivity within the poll interval.
 
-Type 2 MAC advertisement is also verified: the agent mirrors local VPP tenant MACs into `fdm<VNI>` as static FDB entries, FRR advertises Type 2 MAC/IP routes, and peers install remote MACs into the VPP L2 FIB as static entries on the VXLAN tunnel interface. Stopping FRR on node2 withdrew both Type 3 and Type 2 state; node1 removed tunnels and remote MACs, and restarting FRR restored both and Pod connectivity. Three-node convergence and MAC-mobility tests remain for v0.4.0.
+Type 2 MAC advertisement is also verified: the agent mirrors local port MACs into `fdm<VNI>` as static FDB entries, FRR advertises Type 2 MAC/IP routes, and peers install remote MACs into the VPP L2 FIB as static entries on the VXLAN tunnel interface. Stopping FRR on node2 withdrew both Type 3 and Type 2 state; node1 removed tunnels and remote MACs, and restarting FRR restored both and Pod connectivity.
+
+### Three-node EVPN test
+
+A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0.3/24`; node1/node2 underlay prefixes were widened to `/24`. A port `p3` (`10.40.1.60`) on node3 joined subnet `sc`.
+
+- All three nodes established iBGP EVPN sessions (2 peers each) and learned all three VTEPs.
+- A full VXLAN mesh caused a BUM flooding loop (VPP `shg` CLI flag did not change the split-horizon group column). The agent now uses the first node as an EVPN hub and creates spoke-to-hub VXLAN tunnels only; BGP EVPN control plane remains full-mesh.
+- Pod1 (`10.40.1.4`), Pod2 (`10.40.1.5`), and node3 `p3` (`10.40.1.60`) reached each other; Pod2 also reached outside `10.99.0.1` via the arca-router gateway.
+- Stopping FRR on node2 removed node1's tunnels and remote MACs for node2 only; Pod1-to-`p3` continued to work, while Pod2 was unreachable. Restarting FRR restored node2 and Pod2-to-`p3` connectivity.
+- MAC move: port `p-move` (`10.40.1.70`, MAC `02:00:00:00:00:70`) was created on node1, pinged from node3, deleted, and recreated on node2 with the same MAC/IP. FRR on node3 moved the MAC to remote VTEP `10.255.0.2` and ping from `p3` reached the new location.
 
 ## Notes
 

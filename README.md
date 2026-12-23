@@ -191,9 +191,11 @@ $F node update node2 --management-ip 192.168.1.38
 $F evpn enable --asn 65000
 ```
 
-The agent creates a Linux dummy VXLAN helper per subnet VNI and configures FRR `bgpd` with `address-family l2vpn evpn` and `advertise-all-vni`. It polls `show evpn vni <vni> json` and `show evpn mac vni <vni> json`, reconciles VPP VXLAN tunnels to learned remote VTEPs, mirrors local tenant MACs into the Linux bridge dummy for Type 2 advertisement, and installs/removes remote Type 2 MACs in the VPP L2 FIB. When FRR stops on a node, its EVPN routes are withdrawn and the peer removes the corresponding VPP tunnels and remote MACs.
+The agent creates a Linux dummy VXLAN helper per subnet VNI and configures FRR `bgpd` with `address-family l2vpn evpn` and `advertise-all-vni`. It polls `show evpn vni <vni> json` and `show evpn mac vni <vni> json`, reconciles VPP VXLAN tunnels to learned remote VTEPs, mirrors local port MACs into the Linux bridge dummy for Type 2 advertisement, and installs/removes remote Type 2 MACs in the VPP L2 FIB. When FRR stops on a node, its EVPN routes are withdrawn and the peer removes the corresponding VPP tunnels and remote MACs.
 
-Disable with `fabricctl evpn disable`. Type 2/3 is verified on two nodes; a three-node convergence and MAC-mobility lab remains for v0.4.0.
+The BGP EVPN control plane is full-mesh. Because the VPP 26.10 CLI in the lab did not apply split-horizon groups to VXLAN tunnel ports, the VXLAN dataplane uses a hub-and-spoke topology (lexicographically first node as hub) to prevent BUM flooding loops across three nodes.
+
+Disable with `fabricctl evpn disable`.
 
 ## External gateway with arca-router
 
@@ -271,7 +273,7 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 
 - IPv4 only; no floating IP or VPC peering yet.
 - External gateway is a first slice: the Fabric controller installs the VPC default route and reserves the router transit IP, but `arca-router` configuration and the L2 handoff bridge are still applied manually in the lab.
-- EVPN Type 2/3 is verified on two compute nodes; three-node convergence, MAC-mobility, and duplicate-MAC suppression tests remain for v0.4.0. `arca-router` is used for the external gateway, not yet as an EVPN route server.
+- EVPN Type 2/3 is verified on three compute nodes, including route withdrawal, recovery, and MAC move redirection. The VXLAN dataplane is hub-and-spoke rather than full-mesh because VPP 26.10 CLI split-horizon groups were not effective; full-mesh/BUM tuning and duplicate-MAC suppression remain future work. `arca-router` is used for the external gateway, not yet as an EVPN route server.
 - CNI is a secondary network through Multus; Pods still need a primary CNI for cluster networking.
 - NetworkAttachmentDefinitions are node-specific (`fabric-node1`/`fabric-node2`) because the plugin takes the Fabric node name from its config; selecting a NAD by node is manual in the lab.
 - QEMU integration uses `vhost` (vhost-user) with shared guest memory; the legacy `kvm`/TAP binding cannot be attached directly to QEMU.

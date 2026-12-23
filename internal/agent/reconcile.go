@@ -289,7 +289,7 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 			if _, err := a.vpp(ctx, "set", "interface", "state", name, "up"); err != nil {
 				return err
 			}
-			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", name, vni); err != nil {
+			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", name, vni, "shg"); err != nil {
 				return err
 			}
 		}
@@ -788,6 +788,12 @@ func (a *Agent) syncEVPNTunnels(ctx context.Context, d *model.NodeDesired) error
 	desired := map[string]bool{}
 	for _, vni := range d.EVPN.VNIs {
 		for _, peer := range a.readEVPNPeers(ctx, vni, local) {
+			// BUM traffic cannot use a full VXLAN mesh in VPP without split
+			// horizon support. Keep the control plane full-mesh through BGP
+			// EVPN and use a hub-and-spoke VXLAN dataplane.
+			if d.EVPN.HubVTEP != "" && local != d.EVPN.HubVTEP && peer != d.EVPN.HubVTEP {
+				continue
+			}
 			desired[peer+"|"+strconv.Itoa(vni)] = true
 		}
 	}
@@ -831,7 +837,7 @@ func (a *Agent) syncEVPNTunnels(ctx context.Context, d *model.NodeDesired) error
 			if _, err := a.vpp(ctx, "set", "interface", "state", name, "up"); err != nil {
 				return err
 			}
-			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", name, strconv.Itoa(vni)); err != nil {
+			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", name, strconv.Itoa(vni), "shg"); err != nil {
 				return err
 			}
 			existing[key] = true
@@ -899,12 +905,13 @@ func (a *Agent) syncEVPNType2(ctx context.Context, d *model.NodeDesired) error {
 	for _, vni := range d.EVPN.VNIs {
 		vniStr := strconv.Itoa(vni)
 		fdm := "fdm" + vniStr
-		// Advertise local MACs learned on VPP tenant ports via the Linux dummy.
-		out, _ := a.vpp(ctx, "show", "l2fib", "bd_id", vniStr)
+		// Advertise only MACs owned by this node's ports. This prevents a
+		// remote MAC transiently learned on a local port from being advertised
+		// back as local and entering FRR duplicate detection.
 		localMACs := map[string]bool{}
-		for mac, iface := range parseL2FIBEntries(out) {
-			if strings.HasPrefix(iface, "tap") || strings.HasPrefix(iface, "VirtualEthernet") {
-				localMACs[mac] = true
+		for _, p := range d.Ports {
+			if p.VNI == vni && p.MAC != "" {
+				localMACs[strings.ToLower(p.MAC)] = true
 			}
 		}
 		for mac := range localMACs {
@@ -943,21 +950,25 @@ func (a *Agent) syncEVPNType2(ctx context.Context, d *model.NodeDesired) error {
 				}
 			}
 		}
-		existing := map[string]string{}
+		allExisting := map[string]string{}
 		if l2Out, err := a.vpp(ctx, "show", "l2fib", "bd_id", vniStr); err == nil {
-			for mac, iface := range parseL2FIBEntries(l2Out) {
-				if strings.HasPrefix(iface, "vxlan_tunnel") {
-					existing[mac] = iface
-				}
-			}
+			allExisting = parseL2FIBEntries(l2Out)
 		}
-		for mac, iface := range existing {
-			if want, ok := desired[mac]; !ok || want != iface {
+		// Delete stale remote entries and any entry whose interface disagrees
+		// with the EVPN remote VTEP.
+		for mac, iface := range allExisting {
+			if strings.HasPrefix(iface, "vxlan_tunnel") {
+				if want, ok := desired[mac]; !ok || want != iface {
+					a.vppIgnore(ctx, "l2fib", "del", mac, vniStr)
+				}
+				continue
+			}
+			if want, ok := desired[mac]; ok && want != iface {
 				a.vppIgnore(ctx, "l2fib", "del", mac, vniStr)
 			}
 		}
 		for mac, iface := range desired {
-			if existing[mac] != iface {
+			if allExisting[mac] != iface {
 				if _, err := a.vpp(ctx, "l2fib", "add", mac, vniStr, iface, "static"); err != nil {
 					return err
 				}

@@ -191,9 +191,11 @@ $F node update node2 --management-ip 192.168.1.38
 $F evpn enable --asn 65000
 ```
 
-エージェントは Subnet VNI ごとに Linux のダミー VXLAN ヘルパーを作成し、FRR `bgpd` に `address-family l2vpn evpn` と `advertise-all-vni` を設定します。`show evpn vni <vni> json` と `show evpn mac vni <vni> json` をポーリングし、学習したリモート VTEP に合わせて VPP の VXLAN トンネルを作成・削除し、ローカル MAC を Linux ブリッジのダミーポートへ登録して Type 2 広告し、リモート Type 2 MAC を VPP の L2 FIB に登録・削除します。ノードで FRR を停止すると EVPN 経路が撤回され、対向ノードは対応する VPP トンネルとリモート MAC を削除します。
+エージェントは Subnet VNI ごとに Linux のダミー VXLAN ヘルパーを作成し、FRR `bgpd` に `address-family l2vpn evpn` と `advertise-all-vni` を設定します。`show evpn vni <vni> json` と `show evpn mac vni <vni> json` をポーリングし、学習したリモート VTEP に合わせて VPP の VXLAN トンネルを作成・削除し、ローカル Port の MAC を Linux ブリッジのダミーポートへ登録して Type 2 広告し、リモート Type 2 MAC を VPP の L2 FIB に登録・削除します。ノードで FRR を停止すると EVPN 経路が撤回され、対向ノードは対応する VPP トンネルとリモート MAC を削除します。
 
-無効化は `fabricctl evpn disable` です。Type 2/3 は 2 ノードで検証済みで、3 ノードでの収束・MAC 移動試験は v0.4.0 向けの残課題です。
+BGP EVPN の制御プレーンはフルメッシュです。ラボの VPP 26.10 CLI では VXLAN トンネルポートへスプリットホライズングループを適用できなかったため、3 ノードでの BUM ループを避ける目的で VXLAN データプレーンはハブ＆スポーク構成（名前順の先頭ノードをハブ）にしています。
+
+無効化は `fabricctl evpn disable` です。
 
 ## arca-router による外部ゲートウェイ
 
@@ -271,7 +273,7 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 
 - IPv4 のみ。Floating IP、VPC Peering は未実装です。
 - 外部ゲートウェイは初期スライスです。Fabric コントローラは VPC のデフォルトルート設定とルータ用トランジット IP の予約を行いますが、`arca-router` の設定と L2 ハンドオフ用ブリッジはラボでは手動です。
-- EVPN Type 2/3 は 2 ノードで検証済みです。3 ノードでの収束、MAC 移動、重複 MAC 抑制の試験は v0.4.0 向けの残課題です。`arca-router` は外部ゲートウェイとして使用していますが、まだ EVPN ルートサーバとしては使っていません。
+- EVPN Type 2/3 は 3 ノードで検証済みで、経路撤回・復旧・MAC 移動時の転送先切替を確認しています。VPP 26.10 CLI のスプリットホライズンが効かなかったため VXLAN データプレーンはハブ＆スポークです。フルメッシュ化・BUM 調整・重複 MAC 抑制は今後の課題です。`arca-router` は外部ゲートウェイとして使用していますが、まだ EVPN ルートサーバとしては使っていません。
 - CNI は Multus 経由のセカンダリネットワークです。Pod のクラスタ通信には別途プライマリ CNI が必要です。
 - プラグインが Fabric ノード名を設定から受け取るため、NetworkAttachmentDefinition はノードごと（`fabric-node1`／`fabric-node2`）に分かれています。ラボではノードに応じた NAD の選択は手動です。
 - QEMU 接続は共有ゲストメモリを使う `vhost`（vhost-user）です。旧 `kvm`／TAP バインディングは QEMU に直接接続できません。

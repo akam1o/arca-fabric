@@ -398,14 +398,26 @@ func runNode(c *client, action string, args []string) error {
 	case "update":
 		fs := flag.NewFlagSet("node update", flag.ContinueOnError)
 		mgmt := fs.String("management-ip", "", "management IP for BGP EVPN peering")
+		underlay := fs.String("underlay-ip", "", "underlay VTEP IP")
+		prefix := fs.Int("prefix", 0, "underlay prefix length")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
-		if len(pos) != 1 || *mgmt == "" {
-			return fmt.Errorf("usage: fabricctl node update <name> --management-ip <ip>")
+		if len(pos) != 1 || (*mgmt == "" && *underlay == "" && *prefix == 0) {
+			return fmt.Errorf("usage: fabricctl node update <name> [--management-ip <ip>] [--underlay-ip <ip>] [--prefix <len>]")
 		}
-		return c.print(http.MethodPut, "/v1/nodes/"+pos[0], map[string]any{"management_ip": *mgmt})
+		body := map[string]any{}
+		if *mgmt != "" {
+			body["management_ip"] = *mgmt
+		}
+		if *underlay != "" {
+			body["underlay_ip"] = *underlay
+		}
+		if *prefix != 0 {
+			body["prefix_len"] = *prefix
+		}
+		return c.print(http.MethodPut, "/v1/nodes/"+pos[0], body)
 	case "desired":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: fabricctl node desired <name>")

@@ -6,11 +6,7 @@ arca-fabric is a self-hosted VPC control plane and VPP data plane for KVM virtua
 
 See [ROADMAP.md](ROADMAP.md) for the full plan.
 
-## Current status: v0.7.0
-
-See [v0.7.0 release notes](docs/release-v0.7.0.md) for the full scope and known limitations.
-
-## Capabilities
+## Current status: EVPN Type 3 alpha, arca-router external gateway
 
 `v0.3.0` is tagged. The repository implements the first three milestones plus two additional slices:
 

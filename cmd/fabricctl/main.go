@@ -129,8 +129,43 @@ func run(c *client, resource, action string, args []string) error {
 		return runGateway(c, action, args)
 	case "evpn":
 		return runEVPN(c, action, args)
+	case "peering":
+		return runPeering(c, action, args)
 	default:
 		return fmt.Errorf("unknown resource %q", resource)
+	}
+}
+
+func runPeering(c *client, action string, args []string) error {
+	switch action {
+	case "list":
+		return c.print(http.MethodGet, "/v1/peerings", nil)
+	case "accept":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl peering accept <id>")
+		}
+		return c.print(http.MethodPost, "/v1/peerings/"+args[0]+"/accept", nil)
+	case "delete":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl peering delete <id>")
+		}
+		return c.print(http.MethodDelete, "/v1/peerings/"+args[0], nil)
+	case "create":
+		fs := flag.NewFlagSet("peering create", flag.ContinueOnError)
+		requester := fs.String("requester", "", "requester VPC id")
+		accepter := fs.String("accepter", "", "accepter VPC id")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 || *requester == "" || *accepter == "" {
+			return fmt.Errorf("usage: fabricctl peering create <id> --requester <vpc> --accepter <vpc>")
+		}
+		return c.print(http.MethodPost, "/v1/peerings", map[string]any{
+			"id": pos[0], "requester_vpc_id": *requester, "accepter_vpc_id": *accepter,
+		})
+	default:
+		return fmt.Errorf("unknown peering action %q", action)
 	}
 }
 
@@ -237,6 +272,21 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
+func buildRoutes(blackholes, specs []string) ([]map[string]string, error) {
+	routes := make([]map[string]string, 0, len(blackholes)+len(specs))
+	for _, cidr := range blackholes {
+		routes = append(routes, map[string]string{"destination": cidr, "target": "blackhole"})
+	}
+	for _, spec := range specs {
+		parts := strings.SplitN(spec, "=", 2)
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			return nil, fmt.Errorf("invalid route %q (want cidr=target)", spec)
+		}
+		routes = append(routes, map[string]string{"destination": strings.TrimSpace(parts[0]), "target": strings.TrimSpace(parts[1])})
+	}
+	return routes, nil
+}
+
 func runSecurityGroup(c *client, action string, args []string) error {
 	switch action {
 	case "list":
@@ -308,34 +358,36 @@ func runRouteTable(c *client, action string, args []string) error {
 	case "create":
 		fs := flag.NewFlagSet("route-table create", flag.ContinueOnError)
 		vpc := fs.String("vpc", "", "VPC id")
-		var blackholes stringList
+		var blackholes, routeSpecs stringList
 		fs.Var(&blackholes, "blackhole", "blackhole destination CIDR (repeatable)")
+		fs.Var(&routeSpecs, "route", "route cidr=target (repeatable), target local|blackhole|peering:<id>")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
 		if len(pos) != 1 || *vpc == "" {
-			return fmt.Errorf("usage: fabricctl route-table create <id> --vpc <vpc> [--blackhole CIDR]...")
+			return fmt.Errorf("usage: fabricctl route-table create <id> --vpc <vpc> [--blackhole CIDR]... [--route CIDR=TARGET]...")
 		}
-		routes := make([]map[string]string, 0, len(blackholes))
-		for _, cidr := range blackholes {
-			routes = append(routes, map[string]string{"destination": cidr, "target": "blackhole"})
+		routes, err := buildRoutes(blackholes, routeSpecs)
+		if err != nil {
+			return err
 		}
 		return c.print(http.MethodPost, "/v1/route-tables", map[string]any{"id": pos[0], "vpc_id": *vpc, "routes": routes})
 	case "update":
 		fs := flag.NewFlagSet("route-table update", flag.ContinueOnError)
-		var blackholes stringList
+		var blackholes, routeSpecs stringList
 		fs.Var(&blackholes, "blackhole", "blackhole destination CIDR (repeatable)")
+		fs.Var(&routeSpecs, "route", "route cidr=target (repeatable), target local|blackhole|peering:<id>")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: fabricctl route-table update <id> [--blackhole CIDR]...")
+			return fmt.Errorf("usage: fabricctl route-table update <id> [--blackhole CIDR]... [--route CIDR=TARGET]...")
 		}
-		routes := make([]map[string]string, 0, len(blackholes))
-		for _, cidr := range blackholes {
-			routes = append(routes, map[string]string{"destination": cidr, "target": "blackhole"})
+		routes, err := buildRoutes(blackholes, routeSpecs)
+		if err != nil {
+			return err
 		}
 		return c.print(http.MethodPut, "/v1/route-tables/"+pos[0], map[string]any{"routes": routes})
 	default:

@@ -27,6 +27,7 @@ type State struct {
 	SecurityGroups map[string]*SecurityGroup `json:"security_groups"`
 	RouteTables    map[string]*RouteTable    `json:"route_tables"`
 	Gateways       map[string]*Gateway       `json:"gateways"`
+	Peerings       map[string]*Peering       `json:"peerings"`
 	EVPN           *EVPNConfig               `json:"evpn,omitempty"`
 }
 
@@ -49,6 +50,7 @@ func NewState() *State {
 		SecurityGroups: map[string]*SecurityGroup{},
 		RouteTables:    map[string]*RouteTable{},
 		Gateways:       map[string]*Gateway{},
+		Peerings:       map[string]*Peering{},
 	}
 }
 
@@ -143,6 +145,14 @@ type RouteTable struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type Peering struct {
+	ID             string    `json:"id"`
+	RequesterVPCID string    `json:"requester_vpc_id"`
+	AccepterVPCID  string    `json:"accepter_vpc_id"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
 // Gateway attaches a VPC to an external arca-router through a transit subnet.
 // RouterIP is the address of the arca-router inside interface on that subnet.
 type Gateway struct {
@@ -187,10 +197,17 @@ type UnderlayDesired struct {
 }
 
 type VPCDesired struct {
-	ID                      string `json:"id"`
-	VRFID                   int    `json:"vrf_id"`
-	DefaultGateway          string `json:"default_gateway,omitempty"`
-	DefaultGatewayInterface string `json:"default_gateway_interface,omitempty"`
+	ID                      string             `json:"id"`
+	VRFID                   int                `json:"vrf_id"`
+	DefaultGateway          string             `json:"default_gateway,omitempty"`
+	DefaultGatewayInterface string             `json:"default_gateway_interface,omitempty"`
+	PeerRoutes              []PeerRouteDesired `json:"peer_routes,omitempty"`
+}
+
+type PeerRouteDesired struct {
+	Destination  string `json:"destination"`
+	NextHop      string `json:"next_hop"`
+	NextHopVRFID int    `json:"next_hop_vrf_id"`
 }
 
 type SubnetDesired struct {

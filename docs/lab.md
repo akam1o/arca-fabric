@@ -207,6 +207,14 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - Stopping FRR on node2 removed node1's tunnels and remote MACs for node2 only; Pod1-to-`p3` continued to work, while Pod2 was unreachable. Restarting FRR restored node2 and Pod2-to-`p3` connectivity.
 - MAC move: port `p-move` (`10.40.1.70`, MAC `02:00:00:00:00:70`) was created on node1, pinged from node3, deleted, and recreated on node2 with the same MAC/IP. FRR on node3 moved the MAC to remote VTEP `10.255.0.2` and ping from `p3` reached the new location.
 
+## VPC peering slice
+
+- Created VPC `vpeer` (`10.41.0.0/16`, VRF 1012) with subnet `speer` and port `ppeer` (`10.41.1.10`) on node1, and peering `p1` between `vc` and `vpeer` (`pending` -> `active`).
+- Explicit routes were added to the main route tables: `rt-vc` route `10.41.0.0/16` target `peering:p1`, and `rt-vpeer` route `10.40.0.0/16` target `peering:p1`.
+- The agent installed cross-VRF routes in VPC VRF 1009 (`via 10.41.1.1 next-hop-table 1012`) and VRF 1012 (`via 10.40.1.1 next-hop-table 1009`).
+- `ppeer` reached Pod1 (`10.40.1.4`), Pod2 (`10.40.1.5`), and node3 `p3` (`10.40.1.60`).
+- Non-transitivity: a third VPC `vthird` (`10.42.0.0/16`) was peered with `vpeer` (`p2`) and routes added only for `vpeer`<->`vthird`. `ppeer` reached `vthird` (`10.42.1.10`), while Pod1 in `vc` could not reach `vthird` because `rt-vc` has no route for `10.42.0.0/16`.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

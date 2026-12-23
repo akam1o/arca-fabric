@@ -67,6 +67,11 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /v1/gateways", s.handleListGateways)
 	s.Mux.HandleFunc("DELETE /v1/gateways/{id}", s.handleDeleteGateway)
 
+	s.Mux.HandleFunc("POST /v1/peerings", s.handleCreatePeering)
+	s.Mux.HandleFunc("GET /v1/peerings", s.handleListPeerings)
+	s.Mux.HandleFunc("POST /v1/peerings/{id}/accept", s.handleAcceptPeering)
+	s.Mux.HandleFunc("DELETE /v1/peerings/{id}", s.handleDeletePeering)
+
 	s.Mux.HandleFunc("GET /v1/router/desired", s.handleRouterDesired)
 	s.Mux.HandleFunc("GET /v1/evpn", s.handleGetEVPN)
 	s.Mux.HandleFunc("PUT /v1/evpn", s.handleSetEVPN)
@@ -609,6 +614,69 @@ func (s *Server) handleListGateways(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteGateway(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.Store.Update(func(st *model.State) error { return DeleteGateway(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type peeringReq struct {
+	ID             string `json:"id"`
+	RequesterVPCID string `json:"requester_vpc_id"`
+	AccepterVPCID  string `json:"accepter_vpc_id"`
+}
+
+func (s *Server) handleCreatePeering(w http.ResponseWriter, r *http.Request) {
+	var req peeringReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.Peering
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreatePeering(st, req.ID, req.RequesterVPCID, req.AccepterVPCID)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListPeerings(w http.ResponseWriter, r *http.Request) {
+	var out []*model.Peering
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.Peering, 0, len(st.Peerings))
+		for _, p := range st.Peerings {
+			out = append(out, p)
+		}
+		return nil
+	})
+	sortBy(out, func(a, b *model.Peering) bool { return a.ID < b.ID })
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleAcceptPeering(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var out *model.Peering
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = AcceptPeering(st, id)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeletePeering(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeletePeering(st, id) })
 	if err != nil {
 		writeServiceError(w, err)
 		return

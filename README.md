@@ -13,6 +13,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - BGP EVPN Type 3 (IMET) remote-VTEP discovery and Type 2 MAC advertisement using FRR on the compute nodes. When enabled, the agent stops creating static VXLAN tunnels, creates/removes VPP VXLAN tunnels from learned VTEPs, advertises local tenant MACs through the Linux dummy/bridge helper, and installs/removes remote MACs in the VPP L2 FIB from FRR state.
 - `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.
 - `fabric-router-agent` runs on the `arca-router` VM, reads `/v1/router/desired`, renders the full router configuration, and applies it through `arca` candidate validation and commit (`restore configuration` + `commit check` + `commit`).
+- VPC peering with bilateral approval (`pending` -> `active`), overlapping-CIDR rejection, explicit peering routes in the VPC main route table, and non-transitive forwarding across VPC VRFs.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
@@ -240,6 +241,20 @@ sudo systemctl daemon-reload && sudo systemctl enable --now arca-fabric-router-a
 
 See [docs/lab.md](docs/lab.md) for the verified lab topology and results.
 
+## VPC peering
+
+```bash
+F="fabricctl --server http://127.0.0.1:8080"
+$F peering create p1 --requester vpc-a --accepter vpc-b
+$F peering accept p1
+
+# Explicit routes are required in each VPC's main route table.
+$F route-table update rt-vpc-a --route 10.0.0.0/16=local --route 10.41.0.0/16=peering:p1
+$F route-table update rt-vpc-b --route 10.41.0.0/16=local --route 10.0.0.0/16=peering:p1
+```
+
+Overlapping VPC CIDRs are rejected. Routes are installed in each VPC VRF via the peer VPC's gateway BVI (`next-hop-table`). Only explicitly routed peer VPCs are reachable, so peering is non-transitive (A–B and B–C does not make A–C reachable).
+
 ## API
 
 All endpoints except `/healthz` require `Authorization: Bearer <token>` when a token is configured.
@@ -258,7 +273,8 @@ All endpoints except `/healthz` require `Authorization: Bearer <token>` when a t
 | POST/GET, PUT, DELETE | `/v1/security-groups`, `/v1/security-groups/{id}` | Stateful security groups |
 | POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Per-subnet local/blackhole route tables |
 | POST/GET, DELETE | `/v1/gateways`, `/v1/gateways/{id}` | VPC attachment to an external arca-router |
-| GET/PUT | `/v1/evpn` | Enable/disable BGP EVPN Type 3 discovery |
+| GET/PUT | `/v1/evpn` | Enable/disable BGP EVPN Type 2/3 |
+| POST/GET, DELETE | `/v1/peerings`, `/v1/peerings/{id}`, `POST /v1/peerings/{id}/accept` | VPC peering with approval |
 | GET | `/v1/state` | Full controller state |
 
 ## E2E lab check

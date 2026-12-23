@@ -296,6 +296,11 @@ func DeleteVPC(st *model.State, id string) error {
 			return fmt.Errorf("%w: vpc %q still has gateway %q", ErrConflict, id, gw.ID)
 		}
 	}
+	for _, p := range st.Peerings {
+		if p.RequesterVPCID == id || p.AccepterVPCID == id {
+			return fmt.Errorf("%w: vpc %q still has peering %q", ErrConflict, id, p.ID)
+		}
+	}
 	for rtID, rt := range st.RouteTables {
 		if rt.VPCID == id {
 			delete(st.RouteTables, rtID)
@@ -378,6 +383,84 @@ func DeleteGateway(st *model.State, id string) error {
 		return fmt.Errorf("%w: gateway %q", ErrNotFound, id)
 	}
 	delete(st.Gateways, id)
+	return nil
+}
+
+func peeringOtherVPC(p *model.Peering, vpcID string) string {
+	if p.RequesterVPCID == vpcID {
+		return p.AccepterVPCID
+	}
+	if p.AccepterVPCID == vpcID {
+		return p.RequesterVPCID
+	}
+	return ""
+}
+
+func CreatePeering(st *model.State, id, requesterVPCID, accepterVPCID string) (*model.Peering, error) {
+	if err := validateName("peering", id); err != nil {
+		return nil, err
+	}
+	if _, ok := st.Peerings[id]; ok {
+		return nil, fmt.Errorf("%w: peering %q already exists", ErrConflict, id)
+	}
+	req := st.VPCs[requesterVPCID]
+	acc := st.VPCs[accepterVPCID]
+	if req == nil {
+		return nil, fmt.Errorf("%w: vpc %q", ErrNotFound, requesterVPCID)
+	}
+	if acc == nil {
+		return nil, fmt.Errorf("%w: vpc %q", ErrNotFound, accepterVPCID)
+	}
+	if requesterVPCID == accepterVPCID {
+		return nil, fmt.Errorf("%w: cannot peer a vpc with itself", ErrInvalid)
+	}
+	rp, _ := netip.ParsePrefix(req.CIDR)
+	ap, _ := netip.ParsePrefix(acc.CIDR)
+	if prefixesOverlap(rp, ap) {
+		return nil, fmt.Errorf("%w: peering requires non-overlapping VPC CIDRs", ErrConflict)
+	}
+	for _, existing := range st.Peerings {
+		if (existing.RequesterVPCID == requesterVPCID && existing.AccepterVPCID == accepterVPCID) ||
+			(existing.RequesterVPCID == accepterVPCID && existing.AccepterVPCID == requesterVPCID) {
+			return nil, fmt.Errorf("%w: peering %q already connects these VPCs", ErrConflict, existing.ID)
+		}
+	}
+	p := &model.Peering{
+		ID:             id,
+		RequesterVPCID: requesterVPCID,
+		AccepterVPCID:  accepterVPCID,
+		Status:         "pending",
+		CreatedAt:      time.Now().UTC(),
+	}
+	st.Peerings[id] = p
+	return p, nil
+}
+
+func AcceptPeering(st *model.State, id string) (*model.Peering, error) {
+	p, ok := st.Peerings[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: peering %q", ErrNotFound, id)
+	}
+	if p.Status != "pending" {
+		return nil, fmt.Errorf("%w: peering %q is already %s", ErrConflict, id, p.Status)
+	}
+	p.Status = "active"
+	return p, nil
+}
+
+func DeletePeering(st *model.State, id string) error {
+	if _, ok := st.Peerings[id]; !ok {
+		return fmt.Errorf("%w: peering %q", ErrNotFound, id)
+	}
+	target := "peering:" + id
+	for _, rt := range st.RouteTables {
+		for _, r := range rt.Routes {
+			if r.Target == target {
+				return fmt.Errorf("%w: peering %q is referenced by route table %q", ErrConflict, id, rt.ID)
+			}
+		}
+	}
+	delete(st.Peerings, id)
 	return nil
 }
 
@@ -511,17 +594,35 @@ func normalizeRoutes(st *model.State, vpc *model.VPC, routes []model.Route) ([]m
 			return nil, fmt.Errorf("%w: duplicate route destination %s", ErrConflict, dest)
 		}
 		seen[dest] = true
-		switch r.Target {
-		case "local":
+		switch {
+		case r.Target == "local":
 			if dest != vpcPrefix.String() {
 				return nil, fmt.Errorf("%w: local route destination must equal VPC CIDR %s", ErrInvalid, vpc.CIDR)
 			}
 			rr := model.Route{Destination: dest, Target: "local"}
 			local = &rr
-		case "blackhole":
+		case r.Target == "blackhole":
 			blackholes = append(blackholes, model.Route{Destination: dest, Target: "blackhole"})
+		case strings.HasPrefix(r.Target, "peering:"):
+			pid := strings.TrimPrefix(r.Target, "peering:")
+			p := st.Peerings[pid]
+			if p == nil {
+				return nil, fmt.Errorf("%w: peering %q", ErrNotFound, pid)
+			}
+			if p.Status != "active" {
+				return nil, fmt.Errorf("%w: peering %q is not active", ErrConflict, pid)
+			}
+			other := peeringOtherVPC(p, vpc.ID)
+			if other == "" {
+				return nil, fmt.Errorf("%w: peering %q does not involve vpc %q", ErrInvalid, pid, vpc.ID)
+			}
+			peerVPC := st.VPCs[other]
+			if peerVPC == nil || dest != peerVPC.CIDR {
+				return nil, fmt.Errorf("%w: peering route destination must equal peer VPC CIDR", ErrInvalid)
+			}
+			blackholes = append(blackholes, model.Route{Destination: dest, Target: r.Target})
 		default:
-			return nil, fmt.Errorf("%w: route target must be local or blackhole", ErrInvalid)
+			return nil, fmt.Errorf("%w: route target must be local, blackhole, or peering:<id>", ErrInvalid)
 		}
 	}
 	if local == nil {
@@ -873,9 +974,31 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 		}
 	}
 
-	vpcs := make([]model.VPCDesired, 0, len(localVPCs))
+	neededVPCs := map[string]bool{}
+	for v := range localVPCs {
+		neededVPCs[v] = true
+	}
+	for _, p := range st.Peerings {
+		if p.Status != "active" {
+			continue
+		}
+		if localVPCs[p.RequesterVPCID] {
+			neededVPCs[p.AccepterVPCID] = true
+		}
+		if localVPCs[p.AccepterVPCID] {
+			neededVPCs[p.RequesterVPCID] = true
+		}
+	}
+	neededNodes := map[string]bool{}
+	for v := range neededVPCs {
+		for n := range nodesByVPC[v] {
+			neededNodes[n] = true
+		}
+	}
+
+	vpcs := make([]model.VPCDesired, 0, len(neededVPCs))
 	for _, v := range st.VPCs {
-		if !localVPCs[v.ID] {
+		if !neededVPCs[v.ID] {
 			continue
 		}
 		vd := model.VPCDesired{ID: v.ID, VRFID: v.VRFID}
@@ -888,6 +1011,41 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 				break
 			}
 		}
+		// Explicit peering routes come from the VPC main route table.
+		if rt := st.RouteTables[v.RouteTableID]; rt != nil {
+			for _, r := range rt.Routes {
+				if !strings.HasPrefix(r.Target, "peering:") {
+					continue
+				}
+				pid := strings.TrimPrefix(r.Target, "peering:")
+				p := st.Peerings[pid]
+				if p == nil || p.Status != "active" {
+					continue
+				}
+				otherID := peeringOtherVPC(p, v.ID)
+				other := st.VPCs[otherID]
+				if other == nil || r.Destination != other.CIDR {
+					continue
+				}
+				// Pick the lowest-VNI subnet of the peer VPC as the next-hop BVI.
+				var peerSubnet *model.Subnet
+				for _, sn := range st.Subnets {
+					if sn.VPCID == other.ID && (peerSubnet == nil || sn.VNI < peerSubnet.VNI) {
+						peerSubnet = sn
+					}
+				}
+				if peerSubnet == nil {
+					continue
+				}
+				pp, _ := netip.ParsePrefix(peerSubnet.CIDR)
+				vd.PeerRoutes = append(vd.PeerRoutes, model.PeerRouteDesired{
+					Destination:  other.CIDR,
+					NextHop:      gatewayFor(pp).String(),
+					NextHopVRFID: other.VRFID,
+				})
+			}
+		}
+		sort.Slice(vd.PeerRoutes, func(i, j int) bool { return vd.PeerRoutes[i].Destination < vd.PeerRoutes[j].Destination })
 		vpcs = append(vpcs, vd)
 	}
 	sort.Slice(vpcs, func(i, j int) bool { return vpcs[i].ID < vpcs[j].ID })
@@ -959,7 +1117,7 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 
 	subnets := make([]model.SubnetDesired, 0)
 	for _, s := range st.Subnets {
-		if !localVPCs[s.VPCID] || (len(nodesBySubnet[s.ID]) == 0 && subnetGateway(st, s.ID) == nil) {
+		if !neededVPCs[s.VPCID] || (len(nodesBySubnet[s.ID]) == 0 && subnetGateway(st, s.ID) == nil) {
 			continue
 		}
 		vpc := st.VPCs[s.VPCID]
@@ -972,7 +1130,7 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			if n.Name == nodeName {
 				continue
 			}
-			if nodesByVPC[s.VPCID][n.Name] {
+			if neededNodes[n.Name] {
 				subnetPeers = append(subnetPeers, n.UnderlayIP)
 			}
 		}

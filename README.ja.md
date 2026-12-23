@@ -13,6 +13,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - Compute ノード上の FRR を使った BGP EVPN Type 3（IMET）のリモート VTEP 学習と Type 2 の MAC 広告。有効化すると静的 VXLAN トンネルを作成せず、学習した VTEP に応じて VPP の VXLAN トンネルを作成・削除し、ローカル MAC を Linux ダミー／ブリッジ経由で広告、リモート MAC を FRR の状態から VPP の L2 FIB に登録・削除します。
 - VPC のトランジット Subnet を `arca-router` の内側インターフェースへ接続する `Gateway` リソース。エージェントが VPC VRF にルータ経由のデフォルトルートを設定します。
 - `fabric-router-agent` が arca-router VM 上で `/v1/router/desired` を読み、ルータの全設定を生成し、`arca` の候補検証とコミット（`restore configuration` + `commit check` + `commit`）で適用します。
+- VPC Peering（双方承認 `pending` → `active`、CIDR 重複拒否、VPC メイン Route Table への明示ルート、非推移フォワーディング）。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
@@ -240,6 +241,20 @@ sudo systemctl daemon-reload && sudo systemctl enable --now arca-fabric-router-a
 
 検証したラボ構成と結果は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
 
+## VPC Peering
+
+```bash
+F="fabricctl --server http://127.0.0.1:8080"
+$F peering create p1 --requester vpc-a --accepter vpc-b
+$F peering accept p1
+
+# 各 VPC のメイン Route Table に明示ルートが必要です。
+$F route-table update rt-vpc-a --route 10.0.0.0/16=local --route 10.41.0.0/16=peering:p1
+$F route-table update rt-vpc-b --route 10.41.0.0/16=local --route 10.0.0.0/16=peering:p1
+```
+
+CIDR が重複する VPC の Peering は拒否されます。ルートは対向 VPC のゲートウェイ BVI を `next-hop-table` に指定して各 VPC VRF に登録されます。明示的にルートした対向 VPC のみ到達可能なため、Peering は非推移です（A–B、B–C でも A–C は到達不可）。
+
 ## API
 
 トークンを設定した場合、`/healthz` 以外のエンドポイントは `Authorization: Bearer <token>` が必要です。
@@ -258,7 +273,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now arca-fabric-router-a
 | POST/GET, PUT, DELETE | `/v1/security-groups`, `/v1/security-groups/{id}` | ステートフル Security Group |
 | POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Subnet ごとの local／blackhole Route Table |
 | POST/GET, DELETE | `/v1/gateways`, `/v1/gateways/{id}` | 外部 arca-router への VPC 接続 |
-| GET/PUT | `/v1/evpn` | BGP EVPN Type 3 の有効化・無効化 |
+| GET/PUT | `/v1/evpn` | BGP EVPN Type 2/3 の有効化・無効化 |
+| POST/GET, DELETE | `/v1/peerings`, `/v1/peerings/{id}`, `POST /v1/peerings/{id}/accept` | 承認付き VPC Peering |
 | GET | `/v1/state` | コントローラの全状態 |
 
 ## E2E ラボ検証

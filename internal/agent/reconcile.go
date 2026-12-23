@@ -26,6 +26,7 @@ var (
 	aclCreateRE = regexp.MustCompile(`ACL index:(\d+)`)
 	ipTableRE   = regexp.MustCompile(`table_id:(\d+)`)
 	macLineRE   = regexp.MustCompile(`^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
+	fibPrefixRE = regexp.MustCompile(`^(\d+\.\d+\.\d+\.\d+/\d+)\s+fib:`)
 )
 
 type Agent struct {
@@ -324,18 +325,22 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 	}
 
 	for _, v := range d.VPCs {
-		if v.DefaultGateway == "" {
-			continue
-		}
 		vrf := strconv.Itoa(v.VRFID)
-		// Two half-routes provide the default route without relying on VPP's
-		// special 0.0.0.0/0 drop entry in a non-default VRF.
-		for _, dst := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
-			args := []string{"ip", "route", "add", dst, "table", vrf, "via", v.DefaultGateway, "next-hop-table", vrf}
-			if v.DefaultGatewayInterface != "" {
-				args = append(args, v.DefaultGatewayInterface)
+		if v.DefaultGateway != "" {
+			// Two half-routes provide the default route without relying on VPP's
+			// special 0.0.0.0/0 drop entry in a non-default VRF.
+			for _, dst := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
+				args := []string{"ip", "route", "add", dst, "table", vrf, "via", v.DefaultGateway, "next-hop-table", vrf}
+				if v.DefaultGatewayInterface != "" {
+					args = append(args, v.DefaultGatewayInterface)
+				}
+				if _, err := a.vpp(ctx, args...); err != nil {
+					return err
+				}
 			}
-			if _, err := a.vpp(ctx, args...); err != nil {
+		}
+		for _, pr := range v.PeerRoutes {
+			if _, err := a.vpp(ctx, "ip", "route", "add", pr.Destination, "table", vrf, "via", pr.NextHop, "next-hop-table", strconv.Itoa(pr.NextHopVRFID)); err != nil {
 				return err
 			}
 		}
@@ -624,6 +629,13 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 		id, _ := strconv.Atoi(m[1])
 		if id < model.FirstVRF {
 			continue
+		}
+		if fibOut, err := a.vpp(ctx, "show", "ip", "fib", "table", m[1]); err == nil {
+			for _, line := range strings.Split(fibOut, "\n") {
+				if fm := fibPrefixRE.FindStringSubmatch(strings.TrimSpace(line)); fm != nil {
+					a.vppIgnore(ctx, "ip", "route", "del", fm[1], "table", m[1])
+				}
+			}
 		}
 		for _, dst := range []string{"0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1"} {
 			a.vppIgnore(ctx, "ip", "route", "del", dst, "table", m[1])

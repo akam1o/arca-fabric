@@ -207,6 +207,14 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - node2 の FRR を停止すると node1 から node2 向けのトンネルとリモート MAC だけが削除され、Pod1→`p3` は継続、Pod2 は到達不可となりました。FRR 再起動で node2 と Pod2→`p3` が復旧しました。
 - MAC 移動: `p-move`（`10.40.1.70`、MAC `02:00:00:00:00:70`）を node1 に作成して node3 から ping 後、削除して同じ MAC/IP で node2 に再作成しました。node3 の FRR は MAC のリモート VTEP を `10.255.0.2` に変更し、`p3` からの ping が新しい配置先へ到達しました。
 
+## VPC Peering スライス
+
+- VPC `vpeer`（`10.41.0.0/16`、VRF 1012）と Subnet `speer`、node1 上の Port `ppeer`（`10.41.1.10`）を作成し、`vc` と `vpeer` 間の Peering `p1` を `pending` → `active` にしました。
+- メイン Route Table に明示ルートを追加しました。`rt-vc` に `10.41.0.0/16` target `peering:p1`、`rt-vpeer` に `10.40.0.0/16` target `peering:p1` です。
+- エージェントが VPC VRF 1009 に `via 10.41.1.1 next-hop-table 1012`、VRF 1012 に `via 10.40.1.1 next-hop-table 1009` のクロス VRF ルートを登録しました。
+- `ppeer` から Pod1（`10.40.1.4`）、Pod2（`10.40.1.5`）、node3 の `p3`（`10.40.1.60`）へ到達しました。
+- 非推移性: 3 つ目の VPC `vthird`（`10.42.0.0/16`）を `vpeer` と Peering `p2` で接続し、`vpeer`↔`vthird` のみルートを追加しました。`ppeer` は `vthird`（`10.42.1.10`）へ到達しましたが、`vc` の Pod1 は `rt-vc` に `10.42.0.0/16` のルートがないため到達できませんでした。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

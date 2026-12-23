@@ -242,6 +242,12 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - `binding:host_id=node3`、`binding:profile.type=netns` で `POST /v2.0/ports` し、`neutron-port`（`10.44.1.10`）を作成しました。GET で `status=ACTIVE` を確認しました。
 - port/subnet/network の DELETE が 204 を返し、Fabric リソースが削除されました。
 
+## 主 CNI ラボスライス
+
+- node3 に `--flannel-backend=none --disable-kube-proxy` で k3s を導入し、`10-fabric.conflist` を `/etc/cni/net.d` と `/var/lib/rancher/k3s/agent/etc/cni/net.d` に配置しました（k3s の CNI バイナリは `/opt/cni/bin`）。
+- `local-path-provisioner` が Fabric IP `10.40.1.11` を取得し、テスト Pod `primary-pod` が `10.40.1.12` を取得して、Fabric EVPN 経由で node2 クラスタの Pod2（`10.40.1.5`）へ到達しました（2/2 応答）。
+- 主 CNI としての Pod 通信は確認できました。Service CIDR／DNS、NetworkPolicy、実 Neutron ML2 プラグインは v0.7.0 向けの残課題です。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

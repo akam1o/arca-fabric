@@ -18,6 +18,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - Terraform provider `terraform-provider-arca` for VPCs, subnets, ports, security groups, route tables, peerings, and floating IPs.
 - Node-independent CNI: a single NetworkAttachmentDefinition without a `node` field; `fabric-cni` resolves the Fabric node from `KUBERNETES_NODE_NAME` or the hostname using the controller's registered node hostnames.
 - Neutron-compatible API shim (`/v2.0/networks`, `/v2.0/subnets`, `/v2.0/ports`) translating network/subnet/port requests to Fabric VPC/subnet/port resources for an ML2 driver or integration tests.
+- Primary CNI lab: k3s on node3 with `--flannel-backend=none` and `fabric-cni` as the only CNI. Pods receive Fabric IPs and reach Pods on other clusters over Fabric EVPN; Service CIDR/DNS and NetworkPolicy coexistence are not verified yet.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.

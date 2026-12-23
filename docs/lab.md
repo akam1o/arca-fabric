@@ -242,6 +242,12 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - `POST /v2.0/ports` with `binding:host_id=node3` and `binding:profile.type=netns` created `neutron-port` (`10.44.1.10`); GET returned `status=ACTIVE`.
 - DELETE port/subnet/network returned 204 and removed the Fabric resources.
 
+## Primary CNI lab slice
+
+- Installed k3s on node3 with `--flannel-backend=none --disable-kube-proxy` and placed `10-fabric.conflist` in `/etc/cni/net.d` and `/var/lib/rancher/k3s/agent/etc/cni/net.d` (with the k3s CNI binaries in `/opt/cni/bin`).
+- `local-path-provisioner` received Fabric IP `10.40.1.11`; a test Pod `primary-pod` received `10.40.1.12` and reached Pod2 (`10.40.1.5`, node2 cluster) over Fabric EVPN (2/2 replies).
+- This verifies primary CNI Pod networking; Service CIDR/DNS, NetworkPolicy, and a real Neutron ML2 plugin remain for v0.7.0.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

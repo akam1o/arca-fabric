@@ -100,6 +100,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type createNodeReq struct {
 	Name         string `json:"name"`
+	Hostname     string `json:"hostname,omitempty"`
 	UnderlayIP   string `json:"underlay_ip"`
 	ManagementIP string `json:"management_ip,omitempty"`
 	PrefixLen    int    `json:"prefix_len"`
@@ -117,7 +118,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	var out *model.Node
 	err := s.Store.Update(func(st *model.State) error {
 		var err error
-		out, err = CreateNodeWithManagement(st, req.Name, req.UnderlayIP, req.ManagementIP, req.PrefixLen)
+		out, err = CreateNodeWithManagement(st, req.Name, req.UnderlayIP, req.ManagementIP, req.Hostname, req.PrefixLen)
 		return err
 	})
 	if err != nil {
@@ -159,6 +160,7 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateNodeReq struct {
+	Hostname     string `json:"hostname,omitempty"`
 	ManagementIP string `json:"management_ip,omitempty"`
 	UnderlayIP   string `json:"underlay_ip,omitempty"`
 	PrefixLen    int    `json:"prefix_len,omitempty"`
@@ -174,7 +176,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	var out *model.Node
 	err := s.Store.Update(func(st *model.State) error {
 		var err error
-		out, err = UpdateNode(st, name, req.ManagementIP, req.UnderlayIP, req.PrefixLen)
+		out, err = UpdateNode(st, name, req.ManagementIP, req.UnderlayIP, req.Hostname, req.PrefixLen)
 		return err
 	})
 	if err != nil {

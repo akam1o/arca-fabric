@@ -16,6 +16,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - VPC peering with bilateral approval (`pending` -> `active`), overlapping-CIDR rejection, explicit peering routes in the VPC main route table, and non-transitive forwarding across VPC VRFs.
 - Floating IPs (1:1 static NAT) applied by `fabric-router-agent` as VPP NAT44 static mappings on the arca-router outside interface.
 - Terraform provider `terraform-provider-arca` for VPCs, subnets, ports, security groups, route tables, peerings, and floating IPs.
+- Node-independent CNI: a single NetworkAttachmentDefinition without a `node` field; `fabric-cni` resolves the Fabric node from `KUBERNETES_NODE_NAME` or the hostname using the controller's registered node hostnames.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
@@ -179,7 +180,7 @@ Install the plugin where the container runtime looks for CNI binaries. On k3s:
 sudo install -m 0755 bin/fabric-cni /var/lib/rancher/k3s/data/cni/fabric-cni
 ```
 
-Apply the example NetworkAttachmentDefinitions in `deploy/kubernetes/` (replace the token and subnet), then annotate Pods with `k8s.v1.cni.cncf.io/networks: fabric-node1` or `fabric-node2` according to the node they run on. Multus must have the host `/run/netns` directory mounted so the plugin can create the named alias visible to the agent.
+Register each node's hostname (`fabricctl node update node1 --hostname <hostname>`), then apply the unified `deploy/kubernetes/fabric-nad.yaml` (replace the token and subnet) and annotate Pods with `k8s.v1.cni.cncf.io/networks: fabric`. The CNI plugin resolves the node from Multus's `KUBERNETES_NODE_NAME` environment variable or the hostname. The older per-node examples `fabric-nad-node1.yaml`/`fabric-nad-node2.yaml` remain available. Multus must have the host `/run/netns` directory mounted so the plugin can create the named alias visible to the agent.
 
 The CNI plugin is also tested directly without Kubernetes by `scripts/e2e-cni.sh`.
 
@@ -349,8 +350,8 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 - IPv4 only; no floating IP or VPC peering yet.
 - External gateway is a first slice: the Fabric controller installs the VPC default route and reserves the router transit IP, but `arca-router` configuration and the L2 handoff bridge are still applied manually in the lab.
 - EVPN Type 2/3 is verified on three compute nodes, including route withdrawal, recovery, and MAC move redirection. The VXLAN dataplane is hub-and-spoke rather than full-mesh because VPP 26.10 CLI split-horizon groups were not effective; full-mesh/BUM tuning and duplicate-MAC suppression remain future work. `arca-router` is used for the external gateway, not yet as an EVPN route server.
-- CNI is a secondary network through Multus; Pods still need a primary CNI for cluster networking.
-- NetworkAttachmentDefinitions are node-specific (`fabric-node1`/`fabric-node2`) because the plugin takes the Fabric node name from its config; selecting a NAD by node is manual in the lab.
+- CNI is a secondary network through Multus; Pods still need a primary CNI for cluster networking. Making Fabric the primary CNI and Neutron ML2 integration remain for v0.7.0.
+- A single node-independent NetworkAttachmentDefinition is available; legacy node-specific NADs are still kept as examples.
 - QEMU integration uses `vhost` (vhost-user) with shared guest memory; the legacy `kvm`/TAP binding cannot be attached directly to QEMU.
 - The gateway IP is shared per subnet, but the gateway MAC is node-specific to avoid L2 VXLAN MAC-move drops. Anycast gateway MAC is future work.
 - A desired-state change rebuilds managed VPP objects on that node and briefly interrupts traffic; existing `netns` namespaces are preserved so tenant processes survive policy updates.

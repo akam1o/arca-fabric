@@ -58,10 +58,10 @@ func gatewayMAC(nodeName string, vni int) string {
 }
 
 func CreateNode(st *model.State, name, underlayIP string, prefixLen int) (*model.Node, error) {
-	return CreateNodeWithManagement(st, name, underlayIP, "", prefixLen)
+	return CreateNodeWithManagement(st, name, underlayIP, "", "", prefixLen)
 }
 
-func CreateNodeWithManagement(st *model.State, name, underlayIP, managementIP string, prefixLen int) (*model.Node, error) {
+func CreateNodeWithManagement(st *model.State, name, underlayIP, managementIP, hostname string, prefixLen int) (*model.Node, error) {
 	if err := validateName("node", name); err != nil {
 		return nil, err
 	}
@@ -89,6 +89,7 @@ func CreateNodeWithManagement(st *model.State, name, underlayIP, managementIP st
 	}
 	n := &model.Node{
 		Name:         name,
+		Hostname:     hostname,
 		UnderlayIP:   ip.String(),
 		ManagementIP: managementIP,
 		PrefixLen:    prefixLen,
@@ -98,10 +99,13 @@ func CreateNodeWithManagement(st *model.State, name, underlayIP, managementIP st
 	return n, nil
 }
 
-func UpdateNode(st *model.State, name, managementIP, underlayIP string, prefixLen int) (*model.Node, error) {
+func UpdateNode(st *model.State, name, managementIP, underlayIP, hostname string, prefixLen int) (*model.Node, error) {
 	n, ok := st.Nodes[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: node %q", ErrNotFound, name)
+	}
+	if hostname != "" {
+		n.Hostname = hostname
 	}
 	if managementIP != "" {
 		ip, err := netip.ParseAddr(managementIP)

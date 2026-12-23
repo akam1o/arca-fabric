@@ -229,6 +229,12 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - 2 回目の `terraform plan -detailed-exitcode` は差分なし（exit 0）でした。
 - `terraform destroy` で 4 リソースを削除し、コントローラから Terraform 作成の VPC／Subnet／Port／SG が消えたことを確認しました。
 
+## ノード非依存 CNI スライス
+
+- `fabricctl node update --hostname` で node1/node2/node3 に hostname（`debian13fabric01/02/03`）を登録しました。
+- `node` フィールドなしの共通 `deploy/kubernetes/fabric-nad.yaml` を追加しました。
+- `node` なしの CNI 設定と `KUBERNETES_NODE_NAME=debian13fabric01` で直接テストし、node1 を解決して `10.40.1.6` を割り当て、node1 上に `cni-54e031542878211c` を作成しました。DEL で Port と名前空間エイリアスが削除されました。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

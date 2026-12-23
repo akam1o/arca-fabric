@@ -4,7 +4,7 @@
 
 **目標：セルフホスト環境で、KVM の VM と Kubernetes の Pod を同じ VPC に接続し、共通の経路・アクセス制御・運用 API で管理できるようにする。**
 
-**進捗：** v0.1.0、v0.2.0、v0.3.0 をタグ付け済み。v0.3 のラボ範囲（Multus CNI、QEMU vhost-user）を実装・検証済みです。v0.4 として、Compute ノード上の FRR による BGP EVPN Type 2/3 を実装し、3 ノードで経路撤回・復旧・MAC 移動まで検証しました。VPP CLI のスプリットホライズンが効かなかったため、VXLAN データプレーンは BUM ループ回避のためハブ＆スポーク構成です。v0.5 は実装・検証済みです: `arca-router` 1.7.0 の NAT44 外部ゲートウェイ、router-agent による設定自動化、Floating IP（1:1 静的 NAT）。v0.6 も実装・検証済みです: 双方承認・明示ルート・CIDR 重複拒否・非推移のクロス VRF 転送を備えた VPC Peering と Terraform Provider（`arca_vpc`、`arca_subnet`、`arca_port`、`arca_security_group`、`arca_route_table`、`arca_peering`、`arca_floating_ip`）。Neutron ML2 と Kubernetes 主 CNI は v0.7 向けの残課題です。[docs/lab.ja.md](docs/lab.ja.md) を参照してください。
+**進捗：** v0.1.0、v0.2.0、v0.3.0 をタグ付け済み。v0.3 のラボ範囲（Multus CNI、QEMU vhost-user）を実装・検証済みです。v0.4 として、Compute ノード上の FRR による BGP EVPN Type 2/3 を実装し、3 ノードで経路撤回・復旧・MAC 移動まで検証しました。VPP CLI のスプリットホライズンが効かなかったため、VXLAN データプレーンは BUM ループ回避のためハブ＆スポーク構成です。v0.5 は実装・検証済みです: `arca-router` 1.7.0 の NAT44 外部ゲートウェイ、router-agent による設定自動化、Floating IP（1:1 静的 NAT）。v0.6 も実装・検証済みです: 双方承認・明示ルート・CIDR 重複拒否・非推移のクロス VRF 転送を備えた VPC Peering と Terraform Provider（`arca_vpc`、`arca_subnet`、`arca_port`、`arca_security_group`、`arca_route_table`、`arca_peering`、`arca_floating_ip`）。v0.7 のアルファスライスとして、登録したノード hostname を使って Multus CNI をノード非依存化しました。Neutron ML2 と Fabric の Kubernetes 主 CNI 化は v0.7.0 向けの残課題です。[docs/lab.ja.md](docs/lab.ja.md) を参照してください。
 
 AWS VPC のリソースモデルを参考にする。初期対象は単一サイト、IPv4、管理者が用意した IP アンダーレイ。AWS API 互換、マルチリージョン、物理ネットワークの自動構築は v1.0 の範囲外とする。以下は開発順の提案で、各バージョンの公開は実機試験の合格を条件とする。
 

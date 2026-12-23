@@ -216,9 +216,6 @@ func run() error {
 	if cfg.Subnet == "" {
 		return errors.New("subnet is required in CNI config")
 	}
-	if cfg.Node == "" {
-		return errors.New("node is required in CNI config or FABRIC_NODE")
-	}
 	containerID := os.Getenv("CNI_CONTAINERID")
 	ifname := os.Getenv("CNI_IFNAME")
 	if containerID == "" || ifname == "" {
@@ -228,6 +225,13 @@ func run() error {
 		base:  strings.TrimRight(cfg.Controller, "/"),
 		token: cfg.Token,
 		http:  &http.Client{Timeout: 10 * time.Second},
+	}
+	if cfg.Node == "" {
+		host, _ := os.Hostname()
+		cfg.Node = resolveNode(api, os.Getenv("KUBERNETES_NODE_NAME"), host)
+	}
+	if cfg.Node == "" {
+		return errors.New("node is required in CNI config, FABRIC_NODE, or resolvable from KUBERNETES_NODE_NAME/hostname")
 	}
 	idHash := shortHash(containerID + "|" + ifname)
 	portID := "cni-" + idHash
@@ -242,6 +246,27 @@ func run() error {
 	default:
 		return fmt.Errorf("unsupported CNI_COMMAND %q", cmd)
 	}
+}
+
+func resolveNode(api *apiClient, hints ...string) string {
+	var nodes []struct {
+		Name     string `json:"name"`
+		Hostname string `json:"hostname"`
+	}
+	if err := api.do(http.MethodGet, "/v1/nodes", nil, &nodes); err != nil {
+		return ""
+	}
+	for _, hint := range hints {
+		if hint == "" {
+			continue
+		}
+		for _, n := range nodes {
+			if n.Name == hint || (n.Hostname != "" && n.Hostname == hint) {
+				return n.Name
+			}
+		}
+	}
+	return ""
 }
 
 func shortHash(s string) string {

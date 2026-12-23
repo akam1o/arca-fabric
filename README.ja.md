@@ -16,6 +16,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - VPC Peering（双方承認 `pending` → `active`、CIDR 重複拒否、VPC メイン Route Table への明示ルート、非推移フォワーディング）。
 - Floating IP（1:1 静的 NAT）。`fabric-router-agent` が arca-router の外側インターフェースに VPP NAT44 静的マッピングを登録・削除します。
 - Terraform Provider `terraform-provider-arca`（VPC、Subnet、Port、Security Group、Route Table、Peering、Floating IP）。
+- ノード非依存 CNI: `node` フィールドなしの単一 NetworkAttachmentDefinition。`fabric-cni` は `KUBERNETES_NODE_NAME` またはホスト名から、コントローラに登録したノード hostname を使って Fabric ノードを解決します。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
@@ -179,7 +180,7 @@ CLI のルール形式は `protocol:port[-port]:cidr` のカンマ区切りで�
 sudo install -m 0755 bin/fabric-cni /var/lib/rancher/k3s/data/cni/fabric-cni
 ```
 
-`deploy/kubernetes/` の NetworkAttachmentDefinition 例をトークンと Subnet を置き換えて適用し、Pod の配置ノードに応じて `k8s.v1.cni.cncf.io/networks: fabric-node1` または `fabric-node2` をアノテーションに指定します。プラグインが作成する名前付きエイリアスをエージェントから参照できるよう、Multus にはホストの `/run/netns` をマウントする必要があります。
+各ノードの hostname を登録し（`fabricctl node update node1 --hostname <hostname>`）、共通の `deploy/kubernetes/fabric-nad.yaml` をトークンと Subnet を置き換えて適用し、Pod に `k8s.v1.cni.cncf.io/networks: fabric` を指定します。CNI プラグインは Multus の `KUBERNETES_NODE_NAME` 環境変数またはホスト名からノードを解決します。従来のノード別 `fabric-nad-node1.yaml`／`fabric-nad-node2.yaml` も残しています。プラグインが作成する名前付きエイリアスをエージェントから参照できるよう、Multus にはホストの `/run/netns` をマウントする必要があります。
 
 Kubernetes なしでも `scripts/e2e-cni.sh` で CNI プラグインを直接検証できます。
 
@@ -349,8 +350,8 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 - IPv4 のみ。Floating IP、VPC Peering は未実装です。
 - 外部ゲートウェイは初期スライスです。Fabric コントローラは VPC のデフォルトルート設定とルータ用トランジット IP の予約を行いますが、`arca-router` の設定と L2 ハンドオフ用ブリッジはラボでは手動です。
 - EVPN Type 2/3 は 3 ノードで検証済みで、経路撤回・復旧・MAC 移動時の転送先切替を確認しています。VPP 26.10 CLI のスプリットホライズンが効かなかったため VXLAN データプレーンはハブ＆スポークです。フルメッシュ化・BUM 調整・重複 MAC 抑制は今後の課題です。`arca-router` は外部ゲートウェイとして使用していますが、まだ EVPN ルートサーバとしては使っていません。
-- CNI は Multus 経由のセカンダリネットワークです。Pod のクラスタ通信には別途プライマリ CNI が必要です。
-- プラグインが Fabric ノード名を設定から受け取るため、NetworkAttachmentDefinition はノードごと（`fabric-node1`／`fabric-node2`）に分かれています。ラボではノードに応じた NAD の選択は手動です。
+- CNI は Multus 経由のセカンダリネットワークです。Pod のクラスタ通信には別途プライマリ CNI が必要で、Fabric の主 CNI 化と Neutron ML2 連携は v0.7.0 向けの残課題です。
+- ノード非依存の単一 NetworkAttachmentDefinition を追加しました（従来のノード別 NAD も例として残しています）。
 - QEMU 接続は共有ゲストメモリを使う `vhost`（vhost-user）です。旧 `kvm`／TAP バインディングは QEMU に直接接続できません。
 - ゲートウェイ IP は Subnet 内で共通ですが、ゲートウェイ MAC は L2 VXLAN の MAC 移動によるドロップを避けるためノードごとに異なります。Anycast ゲートウェイ MAC は今後対応します。
 - 目標状態が変わるたびに、そのノードの管理対象 VPP オブジェクトを再作成するため通信が一時的に中断します。既存の `netns` は保持するため、ポリシー更新でテナントプロセスは停止しません。

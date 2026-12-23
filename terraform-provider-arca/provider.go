@@ -407,11 +407,11 @@ func resourcePeering() *schema.Resource {
 			return nil
 		},
 		Schema: map[string]*schema.Schema{
-			"name":              {Type: schema.TypeString, Required: true, ForceNew: true},
-			"requester_vpc_id":  {Type: schema.TypeString, Required: true, ForceNew: true},
-			"accepter_vpc_id":   {Type: schema.TypeString, Required: true, ForceNew: true},
-			"auto_accept":       {Type: schema.TypeBool, Optional: true, Default: true, ForceNew: true},
-			"status":            {Type: schema.TypeString, Computed: true},
+			"name":             {Type: schema.TypeString, Required: true, ForceNew: true},
+			"requester_vpc_id": {Type: schema.TypeString, Required: true, ForceNew: true},
+			"accepter_vpc_id":  {Type: schema.TypeString, Required: true, ForceNew: true},
+			"auto_accept":      {Type: schema.TypeBool, Optional: true, Default: true, ForceNew: true},
+			"status":           {Type: schema.TypeString, Computed: true},
 		},
 	}
 }

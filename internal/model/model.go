@@ -65,6 +65,7 @@ func NewState() *State {
 
 type Node struct {
 	Name            string    `json:"name"`
+	Hostname        string    `json:"hostname,omitempty"`
 	UnderlayIP      string    `json:"underlay_ip"`
 	ManagementIP    string    `json:"management_ip,omitempty"`
 	PrefixLen       int       `json:"prefix_len"`

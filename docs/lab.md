@@ -229,6 +229,12 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - A second `terraform plan -detailed-exitcode` reported no changes (exit 0).
 - `terraform destroy` removed all four resources; the controller no longer had the Terraform-created VPC/subnet/port/SG.
 
+## Node-independent CNI slice
+
+- Registered node hostnames (`debian13fabric01/02/03`) on nodes node1/node2/node3 via `fabricctl node update --hostname`.
+- Added the unified `deploy/kubernetes/fabric-nad.yaml` without a `node` field.
+- Direct CNI test with no `node` in the config and `KUBERNETES_NODE_NAME=debian13fabric01` resolved node1, allocated `10.40.1.6`, created `cni-54e031542878211c` on node1, and DEL removed the port and namespace alias.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

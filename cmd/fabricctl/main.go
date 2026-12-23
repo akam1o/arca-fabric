@@ -464,6 +464,7 @@ func runNode(c *client, action string, args []string) error {
 		fs := flag.NewFlagSet("node add", flag.ContinueOnError)
 		ip := fs.String("ip", "", "underlay IP")
 		mgmt := fs.String("management-ip", "", "management IP for BGP EVPN peering")
+		hostname := fs.String("hostname", "", "node hostname for node-independent CNI")
 		prefix := fs.Int("prefix", 30, "underlay prefix length")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
@@ -476,22 +477,29 @@ func runNode(c *client, action string, args []string) error {
 		if *mgmt != "" {
 			body["management_ip"] = *mgmt
 		}
+		if *hostname != "" {
+			body["hostname"] = *hostname
+		}
 		return c.print(http.MethodPost, "/v1/nodes", body)
 	case "update":
 		fs := flag.NewFlagSet("node update", flag.ContinueOnError)
 		mgmt := fs.String("management-ip", "", "management IP for BGP EVPN peering")
+		hostname := fs.String("hostname", "", "node hostname for node-independent CNI")
 		underlay := fs.String("underlay-ip", "", "underlay VTEP IP")
 		prefix := fs.Int("prefix", 0, "underlay prefix length")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
-		if len(pos) != 1 || (*mgmt == "" && *underlay == "" && *prefix == 0) {
-			return fmt.Errorf("usage: fabricctl node update <name> [--management-ip <ip>] [--underlay-ip <ip>] [--prefix <len>]")
+		if len(pos) != 1 || (*mgmt == "" && *underlay == "" && *hostname == "" && *prefix == 0) {
+			return fmt.Errorf("usage: fabricctl node update <name> [--management-ip <ip>] [--hostname <name>] [--underlay-ip <ip>] [--prefix <len>]")
 		}
 		body := map[string]any{}
 		if *mgmt != "" {
 			body["management_ip"] = *mgmt
+		}
+		if *hostname != "" {
+			body["hostname"] = *hostname
 		}
 		if *underlay != "" {
 			body["underlay_ip"] = *underlay

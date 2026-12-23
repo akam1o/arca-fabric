@@ -25,6 +25,8 @@ type routerAgent struct {
 	controller     string
 	token          string
 	arca           string
+	vppctl         string
+	appliedFIPs    map[string]model.RouterFloatingIPDesired
 	hostname       string
 	insideIf       string
 	outsideIf      string
@@ -156,6 +158,59 @@ func (a *routerAgent) apply(ctx context.Context, cfg string, revision int64) err
 	return nil
 }
 
+func (a *routerAgent) vpp(ctx context.Context, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, a.vppctl, args...).CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("vppctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func (a *routerAgent) mapping(ctx context.Context, proto, local, external string, del bool) {
+	args := []string{"nat44", "add", "static", "mapping", proto, "local", local, "external", external}
+	if del {
+		args = append(args, "del")
+	}
+	out, err := a.vpp(ctx, args...)
+	if err != nil {
+		log.Printf("floating-ip mapping %s %s <-> %s: %v", proto, local, external, err)
+		return
+	}
+	if strings.Contains(strings.ToLower(out), "failed") || strings.Contains(strings.ToLower(out), "disabled") || strings.Contains(strings.ToLower(out), "error") {
+		log.Printf("floating-ip mapping %s %s <-> %s: %s", proto, local, external, strings.TrimSpace(out))
+	}
+}
+
+func (a *routerAgent) reconcileFloatingIPs(ctx context.Context, desired []model.RouterFloatingIPDesired) error {
+	if a.appliedFIPs == nil {
+		a.appliedFIPs = map[string]model.RouterFloatingIPDesired{}
+	}
+	want := map[string]model.RouterFloatingIPDesired{}
+	for _, f := range desired {
+		want[f.ID] = f
+	}
+	for id, old := range a.appliedFIPs {
+		if n, ok := want[id]; !ok || n.InternalIP != old.InternalIP || n.ExternalIP != old.ExternalIP {
+			for _, proto := range []string{"tcp", "udp", "icmp"} {
+				a.mapping(ctx, proto, old.InternalIP, old.ExternalIP, true)
+			}
+			delete(a.appliedFIPs, id)
+		}
+	}
+	for id, f := range want {
+		if _, ok := a.appliedFIPs[id]; ok {
+			continue
+		}
+		for _, proto := range []string{"tcp", "udp", "icmp"} {
+			a.mapping(ctx, proto, f.InternalIP, f.ExternalIP, true)
+			a.mapping(ctx, proto, f.InternalIP, f.ExternalIP, false)
+		}
+		a.appliedFIPs[id] = f
+		log.Printf("applied floating IP %s %s <-> %s", f.ID, f.ExternalIP, f.InternalIP)
+	}
+	return nil
+}
+
 func (a *routerAgent) sync(ctx context.Context) error {
 	d, err := a.fetchDesired(ctx)
 	if err != nil {
@@ -165,14 +220,13 @@ func (a *routerAgent) sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if cfg == a.lastConfig {
-		return nil
+	if cfg != a.lastConfig {
+		if err := a.apply(ctx, cfg, d.Revision); err != nil {
+			return err
+		}
+		a.lastConfig = cfg
 	}
-	if err := a.apply(ctx, cfg, d.Revision); err != nil {
-		return err
-	}
-	a.lastConfig = cfg
-	return nil
+	return a.reconcileFloatingIPs(ctx, d.FloatingIPs)
 }
 
 func main() {
@@ -180,6 +234,7 @@ func main() {
 		controller     = flag.String("controller", "http://127.0.0.1:8080", "controller URL")
 		token          = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
 		arca           = flag.String("arca", "arca", "path to arca CLI")
+		vppctl         = flag.String("vppctl", "vppctl", "path to vppctl for floating-IP static mappings")
 		hostname       = flag.String("hostname", "fabric-router", "arca-router host-name")
 		insideIf       = flag.String("inside-if", "ge-0/0/0", "arca-router inside interface")
 		outsideIf      = flag.String("outside-if", "ge-0/0/1", "arca-router outside interface")
@@ -195,7 +250,7 @@ func main() {
 	}
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	a := &routerAgent{
-		controller: *controller, token: *token, arca: *arca, hostname: *hostname,
+		controller: *controller, token: *token, arca: *arca, vppctl: *vppctl, hostname: *hostname,
 		insideIf: *insideIf, outsideIf: *outsideIf,
 		outsideAddress: *outsideAddress, outsideGateway: *outsideGateway, natPool: *natPool,
 	}

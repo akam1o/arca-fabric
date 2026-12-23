@@ -795,7 +795,44 @@ func DeletePort(st *model.State, id string) error {
 	if _, ok := st.Ports[id]; !ok {
 		return fmt.Errorf("%w: port %q", ErrNotFound, id)
 	}
+	for _, fip := range st.FloatingIPs {
+		if fip.PortID == id {
+			return fmt.Errorf("%w: port %q is used by floating IP %q", ErrConflict, id, fip.ID)
+		}
+	}
 	delete(st.Ports, id)
+	return nil
+}
+
+func CreateFloatingIP(st *model.State, id, externalIP, portID string) (*model.FloatingIP, error) {
+	if err := validateName("floating IP", id); err != nil {
+		return nil, err
+	}
+	if _, ok := st.FloatingIPs[id]; ok {
+		return nil, fmt.Errorf("%w: floating IP %q already exists", ErrConflict, id)
+	}
+	if _, ok := st.Ports[portID]; !ok {
+		return nil, fmt.Errorf("%w: port %q", ErrNotFound, portID)
+	}
+	ip, err := netip.ParseAddr(externalIP)
+	if err != nil || !ip.Is4() {
+		return nil, fmt.Errorf("%w: invalid external IP %q", ErrInvalid, externalIP)
+	}
+	for _, fip := range st.FloatingIPs {
+		if fip.ExternalIP == ip.String() {
+			return nil, fmt.Errorf("%w: external IP %s is already used by floating IP %q", ErrConflict, ip, fip.ID)
+		}
+	}
+	fip := &model.FloatingIP{ID: id, ExternalIP: ip.String(), PortID: portID, CreatedAt: time.Now().UTC()}
+	st.FloatingIPs[id] = fip
+	return fip, nil
+}
+
+func DeleteFloatingIP(st *model.State, id string) error {
+	if _, ok := st.FloatingIPs[id]; !ok {
+		return fmt.Errorf("%w: floating IP %q", ErrNotFound, id)
+	}
+	delete(st.FloatingIPs, id)
 	return nil
 }
 
@@ -920,7 +957,11 @@ func BuildRouterDesired(st *model.State) (*model.RouterDesired, error) {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	out := &model.RouterDesired{Revision: st.Revision, Gateways: make([]model.RouterGatewayDesired, 0, len(ids))}
+	out := &model.RouterDesired{
+		Revision:    st.Revision,
+		Gateways:    make([]model.RouterGatewayDesired, 0, len(ids)),
+		FloatingIPs: make([]model.RouterFloatingIPDesired, 0, len(st.FloatingIPs)),
+	}
 	for _, id := range ids {
 		gw := st.Gateways[id]
 		vpc := st.VPCs[gw.VPCID]
@@ -936,6 +977,21 @@ func BuildRouterDesired(st *model.State) (*model.RouterDesired, error) {
 			TransitCIDR:     sn.CIDR,
 			RouterIP:        gw.RouterIP,
 			FabricGatewayIP: gatewayFor(prefix).String(),
+		})
+	}
+	fids := make([]string, 0, len(st.FloatingIPs))
+	for id := range st.FloatingIPs {
+		fids = append(fids, id)
+	}
+	sort.Strings(fids)
+	for _, id := range fids {
+		fip := st.FloatingIPs[id]
+		p := st.Ports[fip.PortID]
+		if p == nil {
+			continue
+		}
+		out.FloatingIPs = append(out.FloatingIPs, model.RouterFloatingIPDesired{
+			ID: fip.ID, ExternalIP: fip.ExternalIP, InternalIP: p.IP, PortID: p.ID,
 		})
 	}
 	return out, nil

@@ -14,6 +14,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - VPC のトランジット Subnet を `arca-router` の内側インターフェースへ接続する `Gateway` リソース。エージェントが VPC VRF にルータ経由のデフォルトルートを設定します。
 - `fabric-router-agent` が arca-router VM 上で `/v1/router/desired` を読み、ルータの全設定を生成し、`arca` の候補検証とコミット（`restore configuration` + `commit check` + `commit`）で適用します。
 - VPC Peering（双方承認 `pending` → `active`、CIDR 重複拒否、VPC メイン Route Table への明示ルート、非推移フォワーディング）。
+- Floating IP（1:1 静的 NAT）。`fabric-router-agent` が arca-router の外側インターフェースに VPP NAT44 静的マッピングを登録・削除します。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
@@ -241,6 +242,17 @@ sudo systemctl daemon-reload && sudo systemctl enable --now arca-fabric-router-a
 
 検証したラボ構成と結果は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
 
+## Floating IP
+
+```bash
+F="fabricctl --server http://127.0.0.1:8080"
+$F floating-ip create fip1 --external-ip 10.99.0.101 --port <port-id>
+$F floating-ip list
+$F floating-ip delete fip1
+```
+
+`fabric-router-agent` が Floating IP ごとに VPP NAT44 静的マッピング（`tcp`、`udp`、`icmp`）を登録し、削除時に撤去します。外部アドレスは arca-router の外側インターフェース経由で到達可能である必要があります。
+
 ## VPC Peering
 
 ```bash
@@ -274,6 +286,7 @@ CIDR が重複する VPC の Peering は拒否されます。ルートは対向 
 | POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Subnet ごとの local／blackhole Route Table |
 | POST/GET, DELETE | `/v1/gateways`, `/v1/gateways/{id}` | 外部 arca-router への VPC 接続 |
 | GET/PUT | `/v1/evpn` | BGP EVPN Type 2/3 の有効化・無効化 |
+| POST/GET, DELETE | `/v1/floating-ips`, `/v1/floating-ips/{id}` | Floating IP（1:1 静的 NAT） |
 | POST/GET, DELETE | `/v1/peerings`, `/v1/peerings/{id}`, `POST /v1/peerings/{id}/accept` | 承認付き VPC Peering |
 | GET | `/v1/state` | コントローラの全状態 |
 

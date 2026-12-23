@@ -64,6 +64,9 @@ func OpenStore(path string) (*Store, error) {
 	if st.Peerings == nil {
 		st.Peerings = map[string]*model.Peering{}
 	}
+	if st.FloatingIPs == nil {
+		st.FloatingIPs = map[string]*model.FloatingIP{}
+	}
 	if st.NextVNI < model.FirstVNI {
 		st.NextVNI = model.FirstVNI
 	}
@@ -234,6 +237,9 @@ func cloneState(st *model.State) (*model.State, error) {
 	}
 	if out.Peerings == nil {
 		out.Peerings = map[string]*model.Peering{}
+	}
+	if out.FloatingIPs == nil {
+		out.FloatingIPs = map[string]*model.FloatingIP{}
 	}
 	return &out, nil
 }

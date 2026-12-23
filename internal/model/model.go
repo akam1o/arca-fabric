@@ -28,7 +28,15 @@ type State struct {
 	RouteTables    map[string]*RouteTable    `json:"route_tables"`
 	Gateways       map[string]*Gateway       `json:"gateways"`
 	Peerings       map[string]*Peering       `json:"peerings"`
+	FloatingIPs    map[string]*FloatingIP    `json:"floating_ips"`
 	EVPN           *EVPNConfig               `json:"evpn,omitempty"`
+}
+
+type FloatingIP struct {
+	ID         string    `json:"id"`
+	ExternalIP string    `json:"external_ip"`
+	PortID     string    `json:"port_id"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 type EVPNConfig struct {
@@ -51,6 +59,7 @@ func NewState() *State {
 		RouteTables:    map[string]*RouteTable{},
 		Gateways:       map[string]*Gateway{},
 		Peerings:       map[string]*Peering{},
+		FloatingIPs:    map[string]*FloatingIP{},
 	}
 }
 
@@ -253,8 +262,16 @@ type NodeStatus struct {
 }
 
 type RouterDesired struct {
-	Revision int64                  `json:"revision"`
-	Gateways []RouterGatewayDesired `json:"gateways"`
+	Revision    int64                     `json:"revision"`
+	Gateways    []RouterGatewayDesired    `json:"gateways"`
+	FloatingIPs []RouterFloatingIPDesired `json:"floating_ips"`
+}
+
+type RouterFloatingIPDesired struct {
+	ID         string `json:"id"`
+	ExternalIP string `json:"external_ip"`
+	InternalIP string `json:"internal_ip"`
+	PortID     string `json:"port_id"`
 }
 
 type RouterGatewayDesired struct {

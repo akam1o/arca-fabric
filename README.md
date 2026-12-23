@@ -14,6 +14,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.
 - `fabric-router-agent` runs on the `arca-router` VM, reads `/v1/router/desired`, renders the full router configuration, and applies it through `arca` candidate validation and commit (`restore configuration` + `commit check` + `commit`).
 - VPC peering with bilateral approval (`pending` -> `active`), overlapping-CIDR rejection, explicit peering routes in the VPC main route table, and non-transitive forwarding across VPC VRFs.
+- Floating IPs (1:1 static NAT) applied by `fabric-router-agent` as VPP NAT44 static mappings on the arca-router outside interface.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
@@ -241,6 +242,17 @@ sudo systemctl daemon-reload && sudo systemctl enable --now arca-fabric-router-a
 
 See [docs/lab.md](docs/lab.md) for the verified lab topology and results.
 
+## Floating IPs
+
+```bash
+F="fabricctl --server http://127.0.0.1:8080"
+$F floating-ip create fip1 --external-ip 10.99.0.101 --port <port-id>
+$F floating-ip list
+$F floating-ip delete fip1
+```
+
+`fabric-router-agent` installs VPP NAT44 static mappings (`tcp`, `udp`, `icmp`) for each floating IP and removes them when the resource is deleted. The external address must be reachable through the arca-router outside interface.
+
 ## VPC peering
 
 ```bash
@@ -274,6 +286,7 @@ All endpoints except `/healthz` require `Authorization: Bearer <token>` when a t
 | POST/GET, PUT, DELETE | `/v1/route-tables`, `/v1/route-tables/{id}` | Per-subnet local/blackhole route tables |
 | POST/GET, DELETE | `/v1/gateways`, `/v1/gateways/{id}` | VPC attachment to an external arca-router |
 | GET/PUT | `/v1/evpn` | Enable/disable BGP EVPN Type 2/3 |
+| POST/GET, DELETE | `/v1/floating-ips`, `/v1/floating-ips/{id}` | Floating IPs (1:1 static NAT) |
 | POST/GET, DELETE | `/v1/peerings`, `/v1/peerings/{id}`, `POST /v1/peerings/{id}/accept` | VPC peering with approval |
 | GET | `/v1/state` | Full controller state |
 

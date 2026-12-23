@@ -215,6 +215,13 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - `ppeer` reached Pod1 (`10.40.1.4`), Pod2 (`10.40.1.5`), and node3 `p3` (`10.40.1.60`).
 - Non-transitivity: a third VPC `vthird` (`10.42.0.0/16`) was peered with `vpeer` (`p2`) and routes added only for `vpeer`<->`vthird`. `ppeer` reached `vthird` (`10.42.1.10`), while Pod1 in `vc` could not reach `vthird` because `rt-vc` has no route for `10.42.0.0/16`.
 
+## Floating IP slice
+
+- Created `fip1` mapping external `10.99.0.101` to Pod2's port `10.40.1.5`.
+- `fabric-router-agent` installed VPP NAT44 static mappings (`tcp`, `udp`, `icmp`) on the arca-router.
+- Outside host `10.99.0.1` pinged `10.99.0.101` successfully (2/2).
+- Deleting `fip1` removed the static mapping and `10.99.0.101` became unreachable.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

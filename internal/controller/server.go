@@ -67,6 +67,10 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /v1/gateways", s.handleListGateways)
 	s.Mux.HandleFunc("DELETE /v1/gateways/{id}", s.handleDeleteGateway)
 
+	s.Mux.HandleFunc("POST /v1/floating-ips", s.handleCreateFloatingIP)
+	s.Mux.HandleFunc("GET /v1/floating-ips", s.handleListFloatingIPs)
+	s.Mux.HandleFunc("DELETE /v1/floating-ips/{id}", s.handleDeleteFloatingIP)
+
 	s.Mux.HandleFunc("POST /v1/peerings", s.handleCreatePeering)
 	s.Mux.HandleFunc("GET /v1/peerings", s.handleListPeerings)
 	s.Mux.HandleFunc("POST /v1/peerings/{id}/accept", s.handleAcceptPeering)
@@ -614,6 +618,54 @@ func (s *Server) handleListGateways(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteGateway(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.Store.Update(func(st *model.State) error { return DeleteGateway(st, id) })
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type floatingIPReq struct {
+	ID         string `json:"id"`
+	ExternalIP string `json:"external_ip"`
+	PortID     string `json:"port_id"`
+}
+
+func (s *Server) handleCreateFloatingIP(w http.ResponseWriter, r *http.Request) {
+	var req floatingIPReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.FloatingIP
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = CreateFloatingIP(st, req.ID, req.ExternalIP, req.PortID)
+		return err
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListFloatingIPs(w http.ResponseWriter, r *http.Request) {
+	var out []*model.FloatingIP
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.FloatingIP, 0, len(st.FloatingIPs))
+		for _, f := range st.FloatingIPs {
+			out = append(out, f)
+		}
+		return nil
+	})
+	sortBy(out, func(a, b *model.FloatingIP) bool { return a.ID < b.ID })
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteFloatingIP(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.Update(func(st *model.State) error { return DeleteFloatingIP(st, id) })
 	if err != nil {
 		writeServiceError(w, err)
 		return

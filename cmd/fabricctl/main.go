@@ -131,8 +131,38 @@ func run(c *client, resource, action string, args []string) error {
 		return runEVPN(c, action, args)
 	case "peering":
 		return runPeering(c, action, args)
+	case "floating-ip", "fip":
+		return runFloatingIP(c, action, args)
 	default:
 		return fmt.Errorf("unknown resource %q", resource)
+	}
+}
+
+func runFloatingIP(c *client, action string, args []string) error {
+	switch action {
+	case "list":
+		return c.print(http.MethodGet, "/v1/floating-ips", nil)
+	case "delete":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl floating-ip delete <id>")
+		}
+		return c.print(http.MethodDelete, "/v1/floating-ips/"+args[0], nil)
+	case "create":
+		fs := flag.NewFlagSet("floating-ip create", flag.ContinueOnError)
+		external := fs.String("external-ip", "", "external IPv4 address")
+		port := fs.String("port", "", "internal port id")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 || *external == "" || *port == "" {
+			return fmt.Errorf("usage: fabricctl floating-ip create <id> --external-ip <ip> --port <port>")
+		}
+		return c.print(http.MethodPost, "/v1/floating-ips", map[string]any{
+			"id": pos[0], "external_ip": *external, "port_id": *port,
+		})
+	default:
+		return fmt.Errorf("unknown floating-ip action %q", action)
 	}
 }
 

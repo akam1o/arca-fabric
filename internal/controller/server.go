@@ -80,6 +80,19 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /v1/evpn", s.handleGetEVPN)
 	s.Mux.HandleFunc("PUT /v1/evpn", s.handleSetEVPN)
 
+	s.Mux.HandleFunc("GET /v2.0/networks", s.handleNeutronNetworks)
+	s.Mux.HandleFunc("POST /v2.0/networks", s.handleNeutronNetworks)
+	s.Mux.HandleFunc("GET /v2.0/networks/{id}", s.handleNeutronNetwork)
+	s.Mux.HandleFunc("DELETE /v2.0/networks/{id}", s.handleNeutronNetwork)
+	s.Mux.HandleFunc("GET /v2.0/subnets", s.handleNeutronSubnets)
+	s.Mux.HandleFunc("POST /v2.0/subnets", s.handleNeutronSubnets)
+	s.Mux.HandleFunc("GET /v2.0/subnets/{id}", s.handleNeutronSubnet)
+	s.Mux.HandleFunc("DELETE /v2.0/subnets/{id}", s.handleNeutronSubnet)
+	s.Mux.HandleFunc("GET /v2.0/ports", s.handleNeutronPorts)
+	s.Mux.HandleFunc("POST /v2.0/ports", s.handleNeutronPorts)
+	s.Mux.HandleFunc("GET /v2.0/ports/{id}", s.handleNeutronPort)
+	s.Mux.HandleFunc("DELETE /v2.0/ports/{id}", s.handleNeutronPort)
+
 	s.Mux.HandleFunc("GET /v1/state", s.handleState)
 }
 

@@ -17,6 +17,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - Floating IP（1:1 静的 NAT）。`fabric-router-agent` が arca-router の外側インターフェースに VPP NAT44 静的マッピングを登録・削除します。
 - Terraform Provider `terraform-provider-arca`（VPC、Subnet、Port、Security Group、Route Table、Peering、Floating IP）。
 - ノード非依存 CNI: `node` フィールドなしの単一 NetworkAttachmentDefinition。`fabric-cni` は `KUBERNETES_NODE_NAME` またはホスト名から、コントローラに登録したノード hostname を使って Fabric ノードを解決します。
+- Neutron 互換 API シム（`/v2.0/networks`、`/v2.0/subnets`、`/v2.0/ports`）。ML2 ドライバや結合試験向けに、network/subnet/port を Fabric の VPC/Subnet/Port へ変換します。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
@@ -313,6 +314,16 @@ resource "arca_port" "vm" {
 ```
 
 リソース: `arca_vpc`、`arca_subnet`、`arca_port`、`arca_security_group`、`arca_route_table`、`arca_peering`、`arca_floating_ip`。Terraform 予約語の `id` はリソース引数 `name` で指定します。
+
+## Neutron 互換 API
+
+コントローラは Neutron v2.0 互換の小さな API を公開しています。
+
+- `GET/POST /v2.0/networks`、`GET/DELETE /v2.0/networks/{id}`（Fabric VPC。`cidr` は Fabric 拡張として必須）
+- `GET/POST /v2.0/subnets`、`GET/DELETE /v2.0/subnets/{id}`（Fabric Subnet）
+- `GET/POST /v2.0/ports`、`GET/DELETE /v2.0/ports/{id}`（Fabric Port。`binding:host_id` は Fabric ノード、`binding:profile` は `type`／`netns`／`ifname`／`bridge` を受け付け）
+
+これは API 互換シムであり、完全な Neutron ML2 ドライバではありません。ML2 メカニズムドライバからこれらへ接続できます。実 Neutron サーバー／ML2 プラグインでの試験は今後の課題です。
 
 ## API
 

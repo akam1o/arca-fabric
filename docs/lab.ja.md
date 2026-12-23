@@ -235,6 +235,13 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - `node` フィールドなしの共通 `deploy/kubernetes/fabric-nad.yaml` を追加しました。
 - `node` なしの CNI 設定と `KUBERNETES_NODE_NAME=debian13fabric01` で直接テストし、node1 を解決して `10.40.1.6` を割り当て、node1 上に `cni-54e031542878211c` を作成しました。DEL で Port と名前空間エイリアスが削除されました。
 
+## Neutron 互換 API スライス
+
+- `POST /v2.0/networks` で Fabric VPC `neutron-net`（`10.44.0.0/16`、VRF 1015、メイン Route Table `rt-neutron-net`）を作成しました。
+- `POST /v2.0/subnets` で `neutron-sub`（`10.44.1.0/24`、VNI 10039、ゲートウェイ `10.44.1.1`）を作成しました。
+- `binding:host_id=node3`、`binding:profile.type=netns` で `POST /v2.0/ports` し、`neutron-port`（`10.44.1.10`）を作成しました。GET で `status=ACTIVE` を確認しました。
+- port/subnet/network の DELETE が 204 を返し、Fabric リソースが削除されました。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

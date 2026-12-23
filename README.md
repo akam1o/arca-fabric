@@ -17,6 +17,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - Floating IPs (1:1 static NAT) applied by `fabric-router-agent` as VPP NAT44 static mappings on the arca-router outside interface.
 - Terraform provider `terraform-provider-arca` for VPCs, subnets, ports, security groups, route tables, peerings, and floating IPs.
 - Node-independent CNI: a single NetworkAttachmentDefinition without a `node` field; `fabric-cni` resolves the Fabric node from `KUBERNETES_NODE_NAME` or the hostname using the controller's registered node hostnames.
+- Neutron-compatible API shim (`/v2.0/networks`, `/v2.0/subnets`, `/v2.0/ports`) translating network/subnet/port requests to Fabric VPC/subnet/port resources for an ML2 driver or integration tests.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
@@ -313,6 +314,16 @@ resource "arca_port" "vm" {
 ```
 
 Resources: `arca_vpc`, `arca_subnet`, `arca_port`, `arca_security_group`, `arca_route_table`, `arca_peering`, `arca_floating_ip`. Terraform's reserved `id` attribute is represented by the resource argument `name`.
+
+## Neutron-compatible API
+
+The controller exposes a small Neutron v2.0-compatible surface:
+
+- `GET/POST /v2.0/networks`, `GET/DELETE /v2.0/networks/{id}` (Fabric VPC; `cidr` is required as a Fabric extension)
+- `GET/POST /v2.0/subnets`, `GET/DELETE /v2.0/subnets/{id}` (Fabric subnet)
+- `GET/POST /v2.0/ports`, `GET/DELETE /v2.0/ports/{id}` (Fabric port; `binding:host_id` is the Fabric node and `binding:profile` accepts `type`/`netns`/`ifname`/`bridge`)
+
+This is an API compatibility shim, not a full Neutron ML2 driver; an ML2 mechanism driver can target these endpoints. Real Neutron server/ML2 plugin testing remains future work.
 
 ## API
 

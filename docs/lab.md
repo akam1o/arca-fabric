@@ -235,6 +235,13 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - Added the unified `deploy/kubernetes/fabric-nad.yaml` without a `node` field.
 - Direct CNI test with no `node` in the config and `KUBERNETES_NODE_NAME=debian13fabric01` resolved node1, allocated `10.40.1.6`, created `cni-54e031542878211c` on node1, and DEL removed the port and namespace alias.
 
+## Neutron-compatible API slice
+
+- `POST /v2.0/networks` created Fabric VPC `neutron-net` (`10.44.0.0/16`, VRF 1015, main route table `rt-neutron-net`).
+- `POST /v2.0/subnets` created `neutron-sub` (`10.44.1.0/24`, VNI 10039, gateway `10.44.1.1`).
+- `POST /v2.0/ports` with `binding:host_id=node3` and `binding:profile.type=netns` created `neutron-port` (`10.44.1.10`); GET returned `status=ACTIVE`.
+- DELETE port/subnet/network returned 204 and removed the Fabric resources.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

@@ -22,6 +22,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - KVM Port バインディングでホスト TAP の IP・経路（`host_ip`、`host_routes`）と Pod→Service 戻り通信用の MASQUERADE ルールを永続設定。主 CNI ラボのホスト Service Gateway に使用しています。
 - 主 CNI ラボで Service ClusterIP 経由の DNS 解決（`kubernetes.default.svc.cluster.local` → `10.43.0.1`）を確認しました（CoreDNS `10.43.0.10`）。
 - `neutron/arca_ml2.py`: Neutron ML2 メカニズムドライバの軽量スケルトン。network/subnet/port の post-commit イベントを Fabric の Neutron 互換 API へ変換します。実コントローラに対してフェイクの Neutron コンテキストで直接検証済みです。
+- `scripts/netpol_to_fabric_sg.py`: Kubernetes NetworkPolicy の ipBlock／プロトコル／ポートルールを Fabric Security Group ルールへ変換します。未解決のセレクタ対向は黙って広げず警告します。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ

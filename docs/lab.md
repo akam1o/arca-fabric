@@ -261,6 +261,11 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - The agent also installs a host-TAP MASQUERADE rule for the pod/service subnet so conntrack can reverse UDP service DNAT replies.
 - Primary CNI Pod query through ClusterIP `10.43.0.10:53` resolves `kubernetes.default.svc.cluster.local` to `10.43.0.1`. (BusyBox `nslookup` without the FQDN search suffix may not append the cluster search domain.)
 
+## NetworkPolicy translation slice
+
+- Added `scripts/netpol_to_fabric_sg.py` to translate Kubernetes NetworkPolicy ingress/egress rules into Fabric security-group rules.
+- Verified with a sample policy: an `ipBlock` `10.0.0.0/16` TCP/8080 ingress rule was translated, while an unresolved `podSelector` egress peer was reported as a warning instead of being widened to `0.0.0.0/0`.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

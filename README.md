@@ -22,6 +22,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - KVM port bindings support persistent host TAP addressing (`host_ip` and `host_routes`) and a host-TAP MASQUERADE rule for pod-to-service return traffic, used for a host service gateway in the primary-CNI lab.
 - Primary CNI lab verified Service ClusterIP DNS resolution (`kubernetes.default.svc.cluster.local` -> `10.43.0.1`) via CoreDNS at `10.43.0.10`.
 - `neutron/arca_ml2.py`: a dependency-light Neutron ML2 mechanism driver skeleton mapping network/subnet/port post-commit events to the Fabric Neutron-compatible API; verified directly with fake Neutron contexts against the live controller.
+- `scripts/netpol_to_fabric_sg.py`: translates Kubernetes NetworkPolicy ipBlock/protocol/port rules into Fabric security-group rules; unresolved selector peers are reported instead of being widened silently.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.

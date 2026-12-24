@@ -1,0 +1,19 @@
+{
+  "create_port": "@",
+  "create_port:fixed_ips": "@",
+  "create_port:fixed_ips:subnet_id": "@",
+  "create_port:binding:host_id": "@",
+  "create_port:binding:profile": "@",
+  "update_port": "@",
+  "update_port:binding:host_id": "@",
+  "update_port:binding:profile": "@",
+  "delete_port": "@",
+  "create_network": "@",
+  "create_subnet": "@",
+  "delete_network": "@",
+  "delete_subnet": "@",
+  "get_network": "@",
+  "get_subnet": "@",
+  "get_port": "@",
+  "get_ports": "@"
+}

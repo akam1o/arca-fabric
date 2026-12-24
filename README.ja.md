@@ -18,13 +18,14 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - Terraform Provider `terraform-provider-arca`（VPC、Subnet、Port、Security Group、Route Table、Peering、Floating IP）。
 - ノード非依存 CNI: `node` フィールドなしの単一 NetworkAttachmentDefinition。`fabric-cni` は `KUBERNETES_NODE_NAME` またはホスト名から、コントローラに登録したノード hostname を使って Fabric ノードを解決します。
 - Neutron 互換 API シム（`/v2.0/networks`、`/v2.0/subnets`、`/v2.0/ports`）。ML2 ドライバや結合試験向けに、network/subnet/port を Fabric の VPC/Subnet/Port へ変換します。
-- 主 CNI ラボ: node3 の k3s を `--flannel-backend=none` とし、`fabric-cni` のみを CNI として構成。Pod は Fabric IP を取得し、EVPN 経由で他クラスタの Pod へ到達します。Service CIDR／DNS と NetworkPolicy の共存は未検証です。
+- 主 CNI ラボ: node3 の k3s を `--flannel-backend=none` とし、`fabric-cni` のみを CNI として構成。Pod は Fabric IP を取得し、EVPN 経由で他クラスタの Pod へ到達し、Service ClusterIP 経由の CoreDNS 名前解決と、Fabric Security Group による Kubernetes NetworkPolicy を動作させます。
 - KVM Port バインディングでホスト TAP の IP・経路（`host_ip`、`host_routes`）と Pod→Service 戻り通信用の MASQUERADE ルールを永続設定。主 CNI ラボのホスト Service Gateway に使用しています。
 - 主 CNI ラボで Service ClusterIP 経由の DNS 解決（`kubernetes.default.svc.cluster.local` → `10.43.0.1`）を確認しました（CoreDNS `10.43.0.10`）。
-- `neutron/arca_ml2.py`: Neutron ML2 メカニズムドライバの軽量スケルトン。network/subnet/port の post-commit イベントを Fabric の Neutron 互換 API へ変換します。実コントローラに対してフェイクの Neutron コンテキストで直接検証済みです。
+- `neutron/arca_ml2.py`: Neutron ML2 メカニズムドライバ。network/subnet/port の post-commit イベントとポートバインディングを Fabric の Neutron 互換 API へ変換します。実 `neutron-server` 26.0.3 にロードして検証済みです。Neutron の network/subnet/port 作成・削除が Fabric の VPC/subnet/port ライフサイクルを駆動し、Neutron が作成した vhost port で起動した QEMU VM が Fabric ゲートウェイへ到達しました。スタンドアロン設定例は `deploy/neutron/` にあります。
 - `scripts/netpol_to_fabric_sg.py`: Kubernetes NetworkPolicy の ipBlock／プロトコル／ポートルールを Fabric Security Group ルールへ変換します。未解決のセレクタ対向は黙って広げず警告します。
 - Port の Security Group 更新 API（`PUT /v1/ports/{id}`、`fabricctl port update <id> --sg ...`）により、NetworkPolicy コントローラが稼働中 Port のルールを変更できます。
-- `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。
+- `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。主 CNI の k3s クラスタでライブ検証済みで、Ingress デフォルト拒否で Pod 間 ping がブロックされ、`ipBlock 10.40.0.0/16` の許可で復旧しました。
+- 単体 Fabric、Multus、主 CNI k3s、Neutron 構成それぞれの IPAM と Security Group の所有者を [docs/lab.ja.md](docs/lab.ja.md) に記載しています。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ

@@ -246,7 +246,7 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 
 - Installed k3s on node3 with `--flannel-backend=none --disable-kube-proxy` and placed `10-fabric.conflist` in `/etc/cni/net.d` and `/var/lib/rancher/k3s/agent/etc/cni/net.d` (with the k3s CNI binaries in `/opt/cni/bin`).
 - `local-path-provisioner` received Fabric IP `10.40.1.11`; a test Pod `primary-pod` received `10.40.1.12` and reached Pod2 (`10.40.1.5`, node2 cluster) over Fabric EVPN (2/2 replies).
-- This verifies primary CNI Pod networking; Service CIDR/DNS, NetworkPolicy, and a real Neutron ML2 plugin remain for v0.7.0.
+- This verified primary CNI Pod networking; later slices below add Service CIDR/DNS, NetworkPolicy, and real Neutron ML2 integration.
 
 ## Neutron ML2 driver skeleton slice
 
@@ -267,6 +267,24 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 - Verified with a sample policy: an `ipBlock` `10.0.0.0/16` TCP/8080 ingress rule was translated, while an unresolved `podSelector` egress peer was reported as a warning instead of being widened to `0.0.0.0/0`.
 - Added `PUT /v1/ports/{id}` and `fabricctl port update <id> --sg ...` so a NetworkPolicy controller can update security groups on existing ports; the agent reconciles the ACLs on the next poll.
 - Added `scripts/netpol_controller.py` and verified it live on the primary-CNI k3s cluster: a default-deny Ingress policy selecting `app=target` blocked ping from `primary-pod-2` to `primary-pod`; changing the policy to allow `ipBlock 10.40.0.0/16` and rerunning restored ping (2/2 replies).
+
+## Real Neutron ML2 slice
+
+- Installed `neutron-server` 26.0.3 on node1 with ML2 `mechanism_drivers = arca`, SQLite replaced by MariaDB for schema migrations, and standalone noauth policy; example configs are in `deploy/neutron/`.
+- Registered the driver as a `neutron.ml2.mechanism_drivers` entry point (`arca = arca_ml2:ArcaMechanismDriver`). `ArcaMechanismDriver` subclasses `neutron_lib.plugins.ml2.api.MechanismDriver`, implements `bind_port` (`vif_type=other`, `connectivity=l2`), creates the Fabric VPC when the first subnet supplies a CIDR, and maps network/subnet/port create/delete events to `/v2.0/*`.
+- Created Neutron network `neutron-e2e` and subnet `neutron-e2e-sub` (`10.60.0.0/24`): the driver created Fabric VPC `04f9e5df-66b0-418c-8166-2693f60625bb` (VRF 1018) and subnet `8ab3c759-b7f8-41eb-bc46-09e7954b98ab` (VNI 10042).
+- Created Neutron port `neutron-e2e-port` with `binding:host_id=node3` and `binding:profile={"type":"kvm"}`: Neutron reported `binding:vif_type=other` with `bound_drivers={"0":"arca"}`, and Fabric created the same UUID/IP/MAC (`10.60.0.4`, `fa:16:3e:e1:1c:02`) on node3 as TAP 1109.
+- Created Neutron network `neutron-vm-net`, subnet `10.61.0.0/24`, and vhost port `neutron-vm-port` (`10.61.0.84`, `fa:16:3e:c5:09:91`) on node1. Booted a QEMU guest with the Fabric vhost-user socket; the guest printed `VM_READY` and `PING_OK` to gateway `10.61.0.1`.
+- Deleted the Neutron ports, subnets, and networks (all 204): Fabric ports, subnets, VPCs, and the vhost socket were removed, and the Neutron network list became empty.
+
+## IPAM and security group ownership
+
+| Configuration | IPAM owner | Security group / policy owner |
+|---|---|---|
+| Standalone Fabric (`fabricctl` / Terraform) | Fabric controller | Fabric security groups compiled to VPP ACLs |
+| Multus secondary CNI (`fabric-cni`) | Fabric controller (subnet IPAM) | Fabric security groups; Kubernetes NetworkPolicy affects Pods only when `netpol_controller.py` syncs it to Fabric |
+| Primary CNI k3s (`--flannel-backend=none`) | Fabric controller for Pod IPs; kube-proxy owns Service CIDR and ClusterIP/NodePort DNAT; CoreDNS owns cluster DNS | Fabric security groups; `netpol_controller.py` translates NetworkPolicy into per-port Fabric SGs |
+| Neutron ML2 | Fabric controller for network/subnet/port IP allocation; Neutron DB keeps the API copy and the driver creates the Fabric VPC when the first subnet is created | Fabric security groups; `arca_ml2.py` does not translate Neutron security-group API calls in v0.7 (`enable_security_group = False` in the lab config) |
 
 ## Notes
 

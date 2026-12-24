@@ -246,7 +246,7 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 
 - node3 に `--flannel-backend=none --disable-kube-proxy` で k3s を導入し、`10-fabric.conflist` を `/etc/cni/net.d` と `/var/lib/rancher/k3s/agent/etc/cni/net.d` に配置しました（k3s の CNI バイナリは `/opt/cni/bin`）。
 - `local-path-provisioner` が Fabric IP `10.40.1.11` を取得し、テスト Pod `primary-pod` が `10.40.1.12` を取得して、Fabric EVPN 経由で node2 クラスタの Pod2（`10.40.1.5`）へ到達しました（2/2 応答）。
-- 主 CNI としての Pod 通信は確認できました。Service CIDR／DNS、NetworkPolicy、実 Neutron ML2 プラグインは v0.7.0 向けの残課題です。
+- 主 CNI としての Pod 通信を確認しました。Service CIDR／DNS、NetworkPolicy、実 Neutron ML2 統合は以降のスライスで検証しています。
 
 ## Neutron ML2 ドライバスケルトンスライス
 
@@ -267,6 +267,24 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - サンプルポリシーで、`ipBlock` `10.0.0.0/16` の TCP/8080 ingress ルールが変換され、未解決の `podSelector` egress 対向は `0.0.0.0/0` へ拡大されず警告されることを確認しました。
 - `PUT /v1/ports/{id}` と `fabricctl port update <id> --sg ...` を追加し、NetworkPolicy コントローラが既存 Port の Security Group を更新できるようにしました。エージェントは次回ポーリングで ACL を再適用します。
 - `scripts/netpol_controller.py` を追加し、主 CNI の k3s クラスタでライブ検証しました。`app=target` を選択する Ingress デフォルト拒否ポリシーで `primary-pod-2` から `primary-pod` への ping がブロックされ、`ipBlock 10.40.0.0/16` を許可するよう変更して再実行すると ping が復旧しました（2/2 応答）。
+
+## 実 Neutron ML2 スライス
+
+- node1 に `neutron-server` 26.0.3 を導入し、ML2 を `mechanism_drivers = arca` に設定しました。スキーマ移行のため SQLite は MariaDB に変更し、スタンドアロン用の noauth ポリシーを使用しました。設定例は `deploy/neutron/` にあります。
+- ドライバを `neutron.ml2.mechanism_drivers` のエントリーポイント（`arca = arca_ml2:ArcaMechanismDriver`）として登録しました。`ArcaMechanismDriver` は `neutron_lib.plugins.ml2.api.MechanismDriver` を継承し、`bind_port`（`vif_type=other`、`connectivity=l2`）を実装し、最初の Subnet で CIDR が得られた時点で Fabric VPC を作成して、network/subnet/port の create/delete を `/v2.0/*` へ変換します。
+- Neutron network `neutron-e2e` と subnet `neutron-e2e-sub`（`10.60.0.0/24`）を作成すると、ドライバが Fabric VPC `04f9e5df-66b0-418c-8166-2693f60625bb`（VRF 1018）と subnet `8ab3c759-b7f8-41eb-bc46-09e7954b98ab`（VNI 10042）を作成しました。
+- `binding:host_id=node3`、`binding:profile={"type":"kvm"}` で Neutron port `neutron-e2e-port` を作成すると、Neutron は `binding:vif_type=other`、`bound_drivers={"0":"arca"}` を返し、Fabric は同じ UUID／IP／MAC（`10.60.0.4`、`fa:16:3e:e1:1c:02`）を node3 の TAP 1109 として作成しました。
+- Neutron network `neutron-vm-net`、subnet `10.61.0.0/24`、vhost port `neutron-vm-port`（`10.61.0.84`、`fa:16:3e:c5:09:91`）を node1 に作成しました。Fabric の vhost-user ソケットで QEMU ゲストを起動し、ゲストが `VM_READY` とゲートウェイ `10.61.0.1` への `PING_OK` を出力しました。
+- Neutron の port／subnet／network を削除（すべて 204）すると、Fabric の port／subnet／VPC と vhost ソケットが削除され、Neutron の network 一覧も空になりました。
+
+## IPAM と Security Group の所有者
+
+| 構成 | IPAM の所有者 | Security Group／ポリシーの所有者 |
+|---|---|---|
+| 単体 Fabric（`fabricctl`／Terraform） | Fabric コントローラ | Fabric Security Group（VPP ACL へコンパイル） |
+| Multus セカンダリ CNI（`fabric-cni`） | Fabric コントローラ（Subnet IPAM） | Fabric Security Group。Kubernetes NetworkPolicy は `netpol_controller.py` が同期した場合のみ Pod に反映 |
+| 主 CNI k3s（`--flannel-backend=none`） | Pod IP は Fabric コントローラ。Service CIDR と ClusterIP／NodePort DNAT は kube-proxy、クラスタ DNS は CoreDNS | Fabric Security Group。`netpol_controller.py` が NetworkPolicy を Port 単位の Fabric SG へ変換 |
+| Neutron ML2 | network/subnet/port の IP 割り当ては Fabric コントローラ。Neutron DB は API コピーを保持し、ドライバが最初の Subnet 作成時に Fabric VPC を作成 | Fabric Security Group。v0.7 の `arca_ml2.py` は Neutron Security Group API を変換しない（ラボ設定は `enable_security_group = False`） |
 
 ## 補足
 

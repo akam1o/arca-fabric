@@ -16,6 +16,9 @@ type Store struct {
 	mu    sync.RWMutex
 	path  string
 	state *model.State
+	// RecoveredFromBackup is true when OpenStore restored the state from the
+	// previous-revision backup because the primary file was missing or invalid.
+	RecoveredFromBackup bool
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -23,20 +26,54 @@ func OpenStore(path string) (*Store, error) {
 	if path == "" {
 		return s, nil
 	}
-	data, err := os.ReadFile(path)
+	st, err := loadStateFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
+	if err != nil {
+		backupPath := path + ".bak"
+		bst, berr := loadStateFile(backupPath)
+		if berr != nil {
+			return nil, fmt.Errorf("parse state %s: %w (backup %s: %v)", path, err, backupPath, berr)
+		}
+		if err := normalizeState(bst); err != nil {
+			return nil, fmt.Errorf("backup state %s: %w", backupPath, err)
+		}
+		s.state = bst
+		s.RecoveredFromBackup = true
+		if err := s.writeStateFile(bst); err != nil {
+			return nil, fmt.Errorf("restore state from backup: %w", err)
+		}
+		return s, nil
+	}
+	if err := normalizeState(st); err != nil {
+		return nil, fmt.Errorf("state %s: %w", path, err)
+	}
+	s.state = st
+	if migrateV0_1(st) {
+		if err := s.writeStateFile(st); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func loadStateFile(path string) (*model.State, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	var st model.State
 	if err := json.Unmarshal(data, &st); err != nil {
-		return nil, fmt.Errorf("parse state %s: %w", path, err)
+		return nil, err
 	}
 	if st.SchemaVersion != 1 {
 		return nil, fmt.Errorf("unsupported state schema %d", st.SchemaVersion)
 	}
+	return &st, nil
+}
+
+func normalizeState(st *model.State) error {
 	if st.Nodes == nil {
 		st.Nodes = map[string]*model.Node{}
 	}
@@ -76,14 +113,7 @@ func OpenStore(path string) (*Store, error) {
 	if st.NextTapID < model.FirstTapID {
 		st.NextTapID = model.FirstTapID
 	}
-	migrated := migrateV0_1(&st)
-	s.state = &st
-	if migrated {
-		if err := s.persist(s.state); err != nil {
-			return nil, err
-		}
-	}
-	return s, nil
+	return nil
 }
 
 // migrateV0_1 adds v0.2 fields (VRF and main route table) to state written by v0.1.
@@ -177,12 +207,34 @@ func (s *Store) persist(st *model.State) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
+	// Keep the previous valid state as <state>.bak before replacing the
+	// primary file. Recovery uses it when the primary file is truncated or
+	// corrupted.
+	if data, err := os.ReadFile(s.path); err == nil {
+		if err := writeFileAtomic(s.path+".bak", data); err != nil {
+			return fmt.Errorf("write state backup: %w", err)
+		}
+	}
+	return s.writeStateFile(st)
+}
+
+func (s *Store) writeStateFile(st *model.State) error {
+	if s.path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".fabric-state-*")
+	return writeFileAtomic(s.path, data)
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".fabric-state-*")
 	if err != nil {
 		return err
 	}
@@ -199,7 +251,14 @@ func (s *Store) persist(st *model.State) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, s.path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 func cloneState(st *model.State) (*model.State, error) {

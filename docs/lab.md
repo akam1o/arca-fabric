@@ -286,6 +286,13 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 | Primary CNI k3s (`--flannel-backend=none`) | Fabric controller for Pod IPs; kube-proxy owns Service CIDR and ClusterIP/NodePort DNAT; CoreDNS owns cluster DNS | Fabric security groups; `netpol_controller.py` translates NetworkPolicy into per-port Fabric SGs |
 | Neutron ML2 | Fabric controller for network/subnet/port IP allocation; Neutron DB keeps the API copy and the driver creates the Fabric VPC when the first subnet is created | Fabric security groups; `arca_ml2.py` does not translate Neutron security-group API calls in v0.7 (`enable_security_group = False` in the lab config) |
 
+## v1.0 operations slice
+
+- Added an append-only JSONL audit log (default `audit.log` next to the state file, `-audit` to override) and `GET /v1/audit?limit=N`. It records mutating API calls and error responses with timestamp, method, path, status, remote address, and duration; agent `/v1/nodes/{node}/status` heartbeats are excluded and bearer tokens are never written.
+- Added unauthenticated Prometheus metrics at `GET /metrics`: state revision, resource counts by type, per-node applied revision/last-seen/in-sync, and HTTP request counts by method/status.
+- State persistence now writes the previous valid state to `state.json.bak` before replacing the primary file and fsyncs the directory. `OpenStore` recovers from the backup when the primary file is missing or corrupt, restores the primary file, and sets `RecoveredFromBackup`.
+- Verified live on node1: `/metrics` reported state revision, 3 nodes, 18 ports, and node sync state; creating/deleting a tenant appeared in `/v1/audit` and `audit.log` without node status heartbeats. A separate controller instance with a temp state recovered `t1` (revision 2) after corrupting `state.json`, logged the recovery warning, and rewrote a valid primary state.
+
 ## Notes
 
 - The VXLAN tunnel MTU and tenant TAP MTU are set to 1450 so that a 1500-byte outer packet fits the underlay.

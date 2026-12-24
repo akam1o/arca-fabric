@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -18,6 +19,7 @@ func main() {
 	var (
 		listen = flag.String("listen", "0.0.0.0:8080", "HTTP listen address")
 		state  = flag.String("state", "/var/lib/arca-fabric/state.json", "persistent state file (empty for memory)")
+		audit  = flag.String("audit", "", "audit log file (default: audit.log next to the state file)")
 		token  = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
 	)
 	flag.Parse()
@@ -26,9 +28,22 @@ func main() {
 	if err != nil {
 		log.Fatalf("open store: %v", err)
 	}
+	if store.RecoveredFromBackup {
+		log.Printf("warning: primary state %s was invalid; recovered from %s.bak", *state, *state)
+	}
+	auditPath := *audit
+	if auditPath == "" && *state != "" {
+		auditPath = filepath.Join(filepath.Dir(*state), "audit.log")
+	}
+	auditLog, err := controller.OpenAuditLog(auditPath)
+	if err != nil {
+		log.Fatalf("open audit log: %v", err)
+	}
+	api := controller.NewServer(store, *token)
+	api.Audit = auditLog
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           controller.NewServer(store, *token),
+		Handler:           api,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

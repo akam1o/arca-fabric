@@ -286,6 +286,13 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 | 主 CNI k3s（`--flannel-backend=none`） | Pod IP は Fabric コントローラ。Service CIDR と ClusterIP／NodePort DNAT は kube-proxy、クラスタ DNS は CoreDNS | Fabric Security Group。`netpol_controller.py` が NetworkPolicy を Port 単位の Fabric SG へ変換 |
 | Neutron ML2 | network/subnet/port の IP 割り当ては Fabric コントローラ。Neutron DB は API コピーを保持し、ドライバが最初の Subnet 作成時に Fabric VPC を作成 | Fabric Security Group。v0.7 の `arca_ml2.py` は Neutron Security Group API を変換しない（ラボ設定は `enable_security_group = False`） |
 
+## v1.0 運用スライス
+
+- 追記専用 JSONL の監査ログ（既定は state ファイル隣の `audit.log`、`-audit` で変更可）と `GET /v1/audit?limit=N` を追加しました。変更系 API 呼び出しとエラー応答について、時刻・メソッド・パス・ステータス・リモートアドレス・処理時間を記録します。エージェントの `/v1/nodes/{node}/status` ハートビートは除外し、Bearer トークンは記録しません。
+- 認証不要の Prometheus メトリクス `GET /metrics` を追加しました。state リビジョン、リソース種別ごとの件数、ノード別の適用リビジョン／最終確認時刻／同期状態、メソッド・ステータス別 HTTP リクエスト数を出力します。
+- 状態の永続化では、本体ファイルを置き換える前に直前の有効な状態を `state.json.bak` へ保存し、ディレクトリも fsync します。`OpenStore` は本体ファイルが欠損・破損している場合にバックアップから復旧して本体を書き戻し、`RecoveredFromBackup` を設定します。
+- node1 でライブ検証しました: `/metrics` が state リビジョン、3 ノード、18 Port、ノード同期状態を報告し、テナント作成・削除がノード status ハートビートなしで `/v1/audit` と `audit.log` に記録されました。別のコントローラを一時 state で起動し、`state.json` を破損させた後に `t1`（リビジョン 2）を復旧し、警告ログ出力と有効な本体ファイルの書き戻しを確認しました。
+
 ## 補足
 
 - VXLAN トンネルとテナント TAP の MTU は 1450 に設定し、1500 バイトのアウターパケットがアンダーレイに収まるようにしています。

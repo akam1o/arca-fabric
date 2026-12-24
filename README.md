@@ -30,6 +30,7 @@ See [v0.7.0 release notes](docs/release-v0.7.0.md) for the full scope and known 
 - Port security-group updates (`PUT /v1/ports/{id}`, `fabricctl port update <id> --sg ...`) allow a NetworkPolicy controller to change rules on live ports.
 - `scripts/netpol_controller.py`: polls Kubernetes NetworkPolicies and Pods via kubectl, maps Pod IPs to Fabric ports, translates selected policies (including pod/namespace selectors resolved to pod `/32`s) into per-port Fabric security groups, and updates live ports. Verified live on the primary-CNI k3s cluster: default-deny Ingress blocked Pod-to-Pod ping, and allowing `ipBlock 10.40.0.0/16` restored it.
 - IPAM and security-group ownership for standalone Fabric, Multus, primary-CNI k3s, and Neutron configurations is documented in [docs/lab.md](docs/lab.md).
+- v1.0 operations foundations: append-only mutation audit log (`GET /v1/audit`), Prometheus metrics (`GET /metrics`), and previous-revision state backup/recovery (`state.json.bak`).
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
@@ -335,15 +336,17 @@ The controller exposes a small Neutron v2.0-compatible surface:
 - `GET/POST /v2.0/subnets`, `GET/DELETE /v2.0/subnets/{id}` (Fabric subnet)
 - `GET/POST /v2.0/ports`, `GET/DELETE /v2.0/ports/{id}` (Fabric port; `binding:host_id` is the Fabric node and `binding:profile` accepts `type`/`netns`/`ifname`/`bridge`)
 
-This is an API compatibility shim, not a full Neutron ML2 driver; an ML2 mechanism driver can target these endpoints. Real Neutron server/ML2 plugin testing remains future work.
+The Fabric Neutron ML2 mechanism driver (`neutron/arca_ml2.py`) targets these endpoints and is verified in a real `neutron-server` 26.0.3 lab; see [docs/lab.md](docs/lab.md).
 
 ## API
 
-All endpoints except `/healthz` require `Authorization: Bearer <token>` when a token is configured.
+All endpoints except `/healthz` and `/metrics` require `Authorization: Bearer <token>` when a token is configured.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/healthz` | Liveness |
+| GET | `/metrics` | Prometheus metrics (unauthenticated) |
+| GET | `/v1/audit` | Recent mutation audit entries (`?limit=N`) |
 | POST/GET | `/v1/nodes` | Register/list compute nodes |
 | GET | `/v1/nodes/{node}/desired` | Node-local desired state |
 | POST | `/v1/nodes/{node}/status` | Agent applied revision and status |
@@ -380,6 +383,6 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 - A desired-state change rebuilds managed VPP objects on that node and briefly interrupts traffic; existing `netns` namespaces are preserved so tenant processes survive policy updates.
 - Route tables support `local` and `blackhole` targets only. Blackholes are enforced on port TAP input ACLs, not by a separate per-subnet VRF.
 - Security-group updates clear existing VPP ACL sessions, so new connections use the new rules; existing connections may be interrupted.
-- The controller stores state in a single JSON file; HA and a database are future work.
+- The controller stores state in a single JSON file with previous-revision `.bak` recovery; HA and a database are future work.
 - KVM binding creates the host TAP, but the QEMU lifecycle is still managed manually.
 - The management API has a single shared token, not per-tenant authorization.

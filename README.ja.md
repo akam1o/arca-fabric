@@ -30,6 +30,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - Port の Security Group 更新 API（`PUT /v1/ports/{id}`、`fabricctl port update <id> --sg ...`）により、NetworkPolicy コントローラが稼働中 Port のルールを変更できます。
 - `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。主 CNI の k3s クラスタでライブ検証済みで、Ingress デフォルト拒否で Pod 間 ping がブロックされ、`ipBlock 10.40.0.0/16` の許可で復旧しました。
 - 単体 Fabric、Multus、主 CNI k3s、Neutron 構成それぞれの IPAM と Security Group の所有者を [docs/lab.ja.md](docs/lab.ja.md) に記載しています。
+- v1.0 運用基盤: 変更操作の監査ログ（`GET /v1/audit`）、Prometheus メトリクス（`GET /metrics`）、直前リビジョンの状態バックアップ／復旧（`state.json.bak`）。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
@@ -335,15 +336,17 @@ resource "arca_port" "vm" {
 - `GET/POST /v2.0/subnets`、`GET/DELETE /v2.0/subnets/{id}`（Fabric Subnet）
 - `GET/POST /v2.0/ports`、`GET/DELETE /v2.0/ports/{id}`（Fabric Port。`binding:host_id` は Fabric ノード、`binding:profile` は `type`／`netns`／`ifname`／`bridge` を受け付け）
 
-これは API 互換シムであり、完全な Neutron ML2 ドライバではありません。ML2 メカニズムドライバからこれらへ接続できます。実 Neutron サーバー／ML2 プラグインでの試験は今後の課題です。
+Fabric の Neutron ML2 メカニズムドライバ（`neutron/arca_ml2.py`）がこれらのエンドポイントを使用し、実 `neutron-server` 26.0.3 のラボで検証済みです。詳細は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
 
 ## API
 
-トークンを設定した場合、`/healthz` 以外のエンドポイントは `Authorization: Bearer <token>` が必要です。
+トークンを設定した場合、`/healthz` と `/metrics` 以外のエンドポイントは `Authorization: Bearer <token>` が必要です。
 
 | Method | Path | 用途 |
 |---|---|---|
 | GET | `/healthz` | 死活確認 |
+| GET | `/metrics` | Prometheus メトリクス（認証不要） |
+| GET | `/v1/audit` | 最近の変更操作の監査ログ（`?limit=N`） |
 | POST/GET | `/v1/nodes` | Compute ノードの登録・一覧 |
 | GET | `/v1/nodes/{node}/desired` | ノードごとの目標状態 |
 | POST | `/v1/nodes/{node}/status` | エージェントの適用リビジョンと状態 |
@@ -380,6 +383,6 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 - 目標状態が変わるたびに、そのノードの管理対象 VPP オブジェクトを再作成するため通信が一時的に中断します。既存の `netns` は保持するため、ポリシー更新でテナントプロセスは停止しません。
 - Route Table のターゲットは `local` と `blackhole` のみです。blackhole は Subnet 専用 VRF ではなく Port TAP の input ACL で適用します。
 - Security Group の更新時に VPP ACL セッションをクリアするため、新規接続には新ルールが適用され、既存接続は中断される場合があります。
-- コントローラの永続化は単一 JSON ファイルです。HA とデータベース対応は今後です。
+- コントローラの永続化は単一 JSON ファイルと直前リビジョンの `.bak` 復旧です。HA とデータベース対応は今後です。
 - KVM バインディングはホスト TAP を作成しますが、QEMU の起動・停止は手動管理です。
 - 管理 API は単一の共有トークンで、テナント単位の認可は未実装です。

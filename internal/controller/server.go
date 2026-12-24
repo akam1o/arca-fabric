@@ -8,18 +8,29 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
 type Server struct {
-	Store *Store
-	Token string
-	Mux   *http.ServeMux
+	Store     *Store
+	Token     string
+	Mux       *http.ServeMux
+	Audit     *AuditLog
+	metricsMu sync.Mutex
+	reqCounts map[string]int64
 }
 
 func NewServer(store *Store, token string) *Server {
-	s := &Server{Store: store, Token: token, Mux: http.NewServeMux()}
+	s := &Server{
+		Store:     store,
+		Token:     token,
+		Mux:       http.NewServeMux(),
+		Audit:     &AuditLog{},
+		reqCounts: map[string]int64{},
+	}
 	s.routes()
 	return s
 }
@@ -28,6 +39,8 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	s.Mux.HandleFunc("GET /metrics", s.handleMetrics)
+	s.Mux.HandleFunc("GET /v1/audit", s.handleAudit)
 	s.Mux.HandleFunc("POST /v1/nodes", s.handleCreateNode)
 	s.Mux.HandleFunc("GET /v1/nodes", s.handleListNodes)
 	s.Mux.HandleFunc("GET /v1/nodes/{node}", s.handleGetNode)
@@ -98,18 +111,26 @@ func (s *Server) routes() {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.Token != "" && r.URL.Path != "/healthz" {
+	start := time.Now()
+	rec := &statusRecorder{ResponseWriter: w}
+	if s.Token != "" && r.URL.Path != "/healthz" && r.URL.Path != "/metrics" {
 		auth := r.Header.Get("Authorization")
 		token := r.Header.Get("X-Fabric-Token")
 		if strings.HasPrefix(auth, "Bearer ") {
 			token = strings.TrimPrefix(auth, "Bearer ")
 		}
 		if token != s.Token {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+			writeError(rec, http.StatusUnauthorized, "unauthorized")
+			s.recordRequest(r, rec.status, start)
 			return
 		}
 	}
-	s.Mux.ServeHTTP(w, r)
+	s.Mux.ServeHTTP(rec, r)
+	status := rec.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	s.recordRequest(r, status, start)
 }
 
 type createNodeReq struct {

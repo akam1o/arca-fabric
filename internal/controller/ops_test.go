@@ -1,0 +1,127 @@
+package controller
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/akam1o/arca-fabric/internal/model"
+)
+
+func TestAuditMetricsAndBackupRecovery(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	auditPath := filepath.Join(dir, "audit.log")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := OpenAuditLog(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(store, "secret")
+	srv.Audit = audit
+	do := func(method, target, token string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, target, &buf)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := do(http.MethodPost, "/v1/tenants", "secret", map[string]string{"id": "t1"}); rec.Code != http.StatusCreated {
+		t.Fatalf("create t1 = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPost, "/v1/tenants", "secret", map[string]string{"id": "t1"}); rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate t1 = %d", rec.Code)
+	}
+	if rec := do(http.MethodPost, "/v1/tenants", "secret", map[string]string{"id": "t2"}); rec.Code != http.StatusCreated {
+		t.Fatalf("create t2 = %d", rec.Code)
+	}
+
+	rec := do(http.MethodGet, "/metrics", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics = %d", rec.Code)
+	}
+	metrics := rec.Body.String()
+	for _, want := range []string{
+		`arca_fabric_resources{type="tenants"} 2`,
+		`arca_fabric_http_requests_total{method="POST",status="201"} 2`,
+		`arca_fabric_http_requests_total{method="POST",status="409"} 1`,
+	} {
+		if !strings.Contains(metrics, want) {
+			t.Fatalf("metrics missing %q:\n%s", want, metrics)
+		}
+	}
+
+	rec = do(http.MethodGet, "/v1/audit?limit=10", "secret", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("audit = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var auditResp struct {
+		Entries []AuditEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &auditResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(auditResp.Entries) < 3 {
+		t.Fatalf("expected mutation audit entries, got %+v", auditResp.Entries)
+	}
+	if auditResp.Entries[0].Method != http.MethodPost || auditResp.Entries[0].Path != "/v1/tenants" {
+		t.Fatalf("unexpected audit entry: %+v", auditResp.Entries[0])
+	}
+	if strings.Contains(rec.Body.String(), "secret") {
+		t.Fatal("audit log leaked bearer token")
+	}
+	reloadedAudit, err := OpenAuditLog(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloadedAudit.Tail(10)) < 3 {
+		t.Fatal("audit entries were not persisted")
+	}
+
+	// Corrupt the primary state file; OpenStore must recover the previous
+	// valid revision from state.json.bak and restore the primary file.
+	if err := os.WriteFile(path, []byte("{not-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("recover store: %v", err)
+	}
+	if !recovered.RecoveredFromBackup {
+		t.Fatal("expected RecoveredFromBackup=true")
+	}
+	_ = recovered.View(func(st *model.State) error {
+		if _, ok := st.Tenants["t1"]; !ok {
+			t.Fatal("recovered state lost t1")
+		}
+		if _, ok := st.Tenants["t2"]; ok {
+			t.Fatal("recovered state unexpectedly has t2 (backup should be previous revision)")
+		}
+		if st.Revision != 2 {
+			t.Fatalf("recovered revision = %d, want 2", st.Revision)
+		}
+		return nil
+	})
+	again, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("reopen restored state: %v", err)
+	}
+	if again.RecoveredFromBackup {
+		t.Fatal("restored primary state should load without recovery")
+	}
+}

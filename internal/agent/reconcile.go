@@ -253,30 +253,60 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 			desiredNetNS[p.NetNS] = true
 		}
 	}
-	if err := a.cleanup(ctx, localIP, desiredNetNS); err != nil {
+	if err := a.cleanup(ctx, localIP, d, desiredNetNS); err != nil {
+		return err
+	}
+	if a.Last != nil {
+		a.deleteStaleRoutes(ctx, a.Last, d)
+	}
+
+	haveIf, err := a.interfaceSet(ctx)
+	if err != nil {
+		return err
+	}
+	haveBD, err := a.bridgeDomainSet(ctx)
+	if err != nil {
+		return err
+	}
+	haveTable, err := a.ipTableSet(ctx)
+	if err != nil {
+		return err
+	}
+	vhostBySocket, err := a.vhostInterfaces(ctx)
+	if err != nil {
+		return err
+	}
+	tunnels, err := a.vxlanTunnelSet(ctx, localIP)
+	if err != nil {
 		return err
 	}
 
 	for _, v := range d.VPCs {
-		if _, err := a.vpp(ctx, "ip", "table", "add", strconv.Itoa(v.VRFID)); err != nil {
+		vrf := strconv.Itoa(v.VRFID)
+		if haveTable[vrf] {
+			continue
+		}
+		if _, err := a.vpp(ctx, "ip", "table", "add", vrf); err != nil {
 			return err
 		}
 	}
 
 	vniBySubnet := map[string]int{}
-	vrfByVPC := map[string]int{}
-	for _, v := range d.VPCs {
-		vrfByVPC[v.ID] = v.VRFID
-	}
 	for _, s := range d.Subnets {
 		vniBySubnet[s.ID] = s.VNI
 		vni := strconv.Itoa(s.VNI)
-		if _, err := a.vpp(ctx, "create", "bridge-domain", vni); err != nil {
-			return err
+		if !haveBD[vni] {
+			if _, err := a.vpp(ctx, "create", "bridge-domain", vni); err != nil {
+				return err
+			}
+		}
+		if d.EVPN != nil {
+			continue
 		}
 		for _, peer := range s.Peers {
-			if d.EVPN != nil {
-				break
+			key := peer + "|" + vni
+			if tunnels[key] {
+				continue
 			}
 			out, err := a.vpp(ctx, "create", "vxlan", "tunnel", "src", localIP, "dst", peer, "vni", vni)
 			if err != nil {
@@ -301,11 +331,16 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 	// Create one distributed gateway (BVI) per subnet in the VPC VRF.
 	for _, s := range d.Subnets {
 		vni := strconv.Itoa(s.VNI)
+		name := "loop" + vni
+		if haveIf[name] {
+			a.vppIgnore(ctx, "set", "interface", "state", name, "up")
+			continue
+		}
 		out, err := a.vpp(ctx, "create", "loopback", "interface", "mac", s.GatewayMAC, "instance", vni)
 		if err != nil {
 			return err
 		}
-		name := firstLine(out)
+		name = firstLine(out)
 		if !loopNameRE.MatchString(name) {
 			return fmt.Errorf("unexpected loopback interface name %q", name)
 		}
@@ -329,8 +364,6 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 	for _, v := range d.VPCs {
 		vrf := strconv.Itoa(v.VRFID)
 		if v.DefaultGateway != "" {
-			// Two half-routes provide the default route without relying on VPP's
-			// special 0.0.0.0/0 drop entry in a non-default VRF.
 			for _, dst := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
 				args := []string{"ip", "route", "add", dst, "table", vrf, "via", v.DefaultGateway, "next-hop-table", vrf}
 				if v.DefaultGatewayInterface != "" {
@@ -358,6 +391,9 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 			if p.VhostSocket == "" {
 				return fmt.Errorf("port %s has empty vhost socket", p.ID)
 			}
+			if _, ok := vhostBySocket[p.VhostSocket]; ok {
+				continue
+			}
 			out, err := a.vpp(ctx, "create", "vhost-user", "socket", p.VhostSocket, "server", "hwaddr", p.MAC)
 			if err != nil {
 				return err
@@ -377,44 +413,49 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 			}
 			continue
 		}
-		args := []string{"create", "tap", "id", strconv.Itoa(p.TapID)}
-		if p.BindingType == "netns" {
-			if p.NetNS == "" {
-				return fmt.Errorf("port %s has empty netns", p.ID)
-			}
-			if _, err := a.Runner.Run(ctx, "ip", "netns", "add", p.NetNS); err != nil && !benignOutput(err.Error()) {
-				if !netnsExists(ctx, a.Runner, p.NetNS) {
-					return fmt.Errorf("create netns %s: %w", p.NetNS, err)
-				}
-			}
-			// The namespace is kept across policy updates; remove any stale
-			// Linux side of the old TAP before creating a new one.
-			_, _ = a.Runner.Run(ctx, "ip", "netns", "exec", p.NetNS, "ip", "link", "del", p.TapName)
-			args = append(args, "host-ns", p.NetNS)
-		}
-		args = append(args, "host-if-name", p.TapName, "hw-addr", p.MAC)
-		out, err := a.vpp(ctx, args...)
-		if err != nil {
-			// A failed earlier reconcile or a delete/create race can leave the
-			// same tap id behind; remove it and retry once.
-			a.vppIgnore(ctx, "delete", "tap", fmt.Sprintf("tap%d", p.TapID))
-			out, err = a.vpp(ctx, args...)
-			if err != nil {
+		vppTap := fmt.Sprintf("tap%d", p.TapID)
+		if haveIf[vppTap] {
+			_, _ = a.vpp(ctx, "set", "interface", "mtu", strconv.Itoa(p.MTU), vppTap)
+			_, _ = a.vpp(ctx, "set", "interface", "state", vppTap, "up")
+			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", vppTap, vniStr); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already") {
 				return err
 			}
-		}
-		vppTap := firstLine(out)
-		if !tapNameRE.MatchString(vppTap) {
-			return fmt.Errorf("unexpected tap interface name %q", vppTap)
-		}
-		if _, err := a.vpp(ctx, "set", "interface", "mtu", strconv.Itoa(p.MTU), vppTap); err != nil {
-			return err
-		}
-		if _, err := a.vpp(ctx, "set", "interface", "state", vppTap, "up"); err != nil {
-			return err
-		}
-		if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", vppTap, vniStr); err != nil {
-			return err
+		} else {
+			args := []string{"create", "tap", "id", strconv.Itoa(p.TapID)}
+			if p.BindingType == "netns" {
+				if p.NetNS == "" {
+					return fmt.Errorf("port %s has empty netns", p.ID)
+				}
+				if _, err := a.Runner.Run(ctx, "ip", "netns", "add", p.NetNS); err != nil && !benignOutput(err.Error()) {
+					if !netnsExists(ctx, a.Runner, p.NetNS) {
+						return fmt.Errorf("create netns %s: %w", p.NetNS, err)
+					}
+				}
+				_, _ = a.Runner.Run(ctx, "ip", "netns", "exec", p.NetNS, "ip", "link", "del", p.TapName)
+				args = append(args, "host-ns", p.NetNS)
+			}
+			args = append(args, "host-if-name", p.TapName, "hw-addr", p.MAC)
+			out, err := a.vpp(ctx, args...)
+			if err != nil {
+				a.vppIgnore(ctx, "delete", "tap", fmt.Sprintf("tap%d", p.TapID))
+				out, err = a.vpp(ctx, args...)
+				if err != nil {
+					return err
+				}
+			}
+			vppTap = firstLine(out)
+			if !tapNameRE.MatchString(vppTap) {
+				return fmt.Errorf("unexpected tap interface name %q", vppTap)
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "mtu", strconv.Itoa(p.MTU), vppTap); err != nil {
+				return err
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "state", vppTap, "up"); err != nil {
+				return err
+			}
+			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", vppTap, vniStr); err != nil {
+				return err
+			}
 		}
 		if p.BindingType == "netns" {
 			if err := a.configureNetNS(ctx, p); err != nil {
@@ -445,8 +486,6 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 				if _, err := a.Runner.Run(ctx, "ip", "route", "replace", parts[0], "via", gw, "dev", p.TapName); err != nil {
 					return fmt.Errorf("set host route %s on %s: %w", hr, p.TapName, err)
 				}
-				// SNAT pod-to-service traffic that returns through this host TAP so
-				// conntrack can reverse the service DNAT on replies.
 				if _, err := a.Runner.Run(ctx, "iptables", "-t", "nat", "-C", "POSTROUTING", "-s", parts[0], "-d", parts[0], "-o", p.TapName, "-j", "MASQUERADE"); err != nil {
 					_, _ = a.Runner.Run(ctx, "iptables", "-t", "nat", "-A", "POSTROUTING", "-s", parts[0], "-d", parts[0], "-o", p.TapName, "-j", "MASQUERADE")
 				}
@@ -585,21 +624,182 @@ func (a *Agent) configureNetNS(ctx context.Context, p model.PortDesired) error {
 	return nil
 }
 
-func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[string]bool) error {
-	// Delete managed VXLAN tunnels.
-	out, _ := a.vpp(ctx, "show", "vxlan", "tunnel")
+func (a *Agent) interfaceSet(ctx context.Context) (map[string]bool, error) {
+	out, err := a.vpp(ctx, "show", "interface")
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
-		m := vxlanLineRE.FindStringSubmatch(line)
-		if m == nil || m[1] != localIP {
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			set[fields[0]] = true
+		}
+	}
+	return set, nil
+}
+
+func (a *Agent) bridgeDomainSet(ctx context.Context) (map[string]bool, error) {
+	out, err := a.vpp(ctx, "show", "bridge-domain")
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if m := bdLineRE.FindStringSubmatch(line); m != nil {
+			set[m[1]] = true
+		}
+	}
+	return set, nil
+}
+
+func (a *Agent) ipTableSet(ctx context.Context) (map[string]bool, error) {
+	out, err := a.vpp(ctx, "show", "ip", "table")
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, m := range ipTableRE.FindAllStringSubmatch(out, -1) {
+		set[m[1]] = true
+	}
+	return set, nil
+}
+
+func (a *Agent) vhostInterfaces(ctx context.Context) (map[string]string, error) {
+	out, err := a.vpp(ctx, "show", "vhost-user")
+	if err != nil {
+		return nil, err
+	}
+	bySocket := map[string]string{}
+	current := ""
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Interface:") {
+			fields := strings.Fields(trimmed)
+			if len(fields) >= 2 {
+				current = fields[1]
+			}
 			continue
 		}
-		if _, err := a.vpp(ctx, "create", "vxlan", "tunnel", "src", m[1], "dst", m[2], "vni", m[3], "del"); err != nil {
-			return err
+		if current != "" {
+			if idx := strings.Index(trimmed, "socket filename "); idx >= 0 {
+				fields := strings.Fields(trimmed[idx:])
+				if len(fields) >= 3 {
+					bySocket[fields[2]] = current
+				}
+			}
+		}
+	}
+	return bySocket, nil
+}
+
+func (a *Agent) vxlanTunnelSet(ctx context.Context, localIP string) (map[string]bool, error) {
+	out, err := a.vpp(ctx, "show", "vxlan", "tunnel")
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if m := vxlanLineRE.FindStringSubmatch(line); m != nil && m[1] == localIP {
+			set[m[2]+"|"+m[3]] = true
+		}
+	}
+	return set, nil
+}
+
+type routeKey struct {
+	vrf    string
+	prefix string
+}
+
+func desiredRouteSet(d *model.NodeDesired) map[routeKey]bool {
+	out := map[routeKey]bool{}
+	for _, v := range d.VPCs {
+		vrf := strconv.Itoa(v.VRFID)
+		if v.DefaultGateway != "" {
+			out[routeKey{vrf, "0.0.0.0/1"}] = true
+			out[routeKey{vrf, "128.0.0.0/1"}] = true
+		}
+		for _, pr := range v.PeerRoutes {
+			out[routeKey{vrf, pr.Destination}] = true
+		}
+	}
+	return out
+}
+
+func (a *Agent) deleteStaleRoutes(ctx context.Context, old, next *model.NodeDesired) {
+	oldSet := desiredRouteSet(old)
+	nextSet := desiredRouteSet(next)
+	for key := range oldSet {
+		if nextSet[key] {
+			continue
+		}
+		a.vppIgnore(ctx, "ip", "route", "del", key.prefix, "table", key.vrf)
+	}
+}
+
+func (a *Agent) cleanup(ctx context.Context, localIP string, d *model.NodeDesired, keepNetNS map[string]bool) error {
+	desiredVNI := map[string]bool{}
+	desiredLoop := map[string]bool{}
+	desiredTap := map[string]bool{}
+	desiredKvmLink := map[string]bool{}
+	desiredVRF := map[string]bool{}
+	desiredVhostSocket := map[string]bool{}
+	desiredTunnels := map[string]bool{}
+	desiredEVPNVNI := map[string]bool{}
+	for _, v := range d.VPCs {
+		desiredVRF[strconv.Itoa(v.VRFID)] = true
+	}
+	for _, s := range d.Subnets {
+		vni := strconv.Itoa(s.VNI)
+		desiredVNI[vni] = true
+		desiredLoop["loop"+vni] = true
+		if d.EVPN == nil {
+			for _, peer := range s.Peers {
+				desiredTunnels[peer+"|"+vni] = true
+			}
+		}
+	}
+	if d.EVPN != nil {
+		for _, vni := range d.EVPN.VNIs {
+			desiredEVPNVNI[strconv.Itoa(vni)] = true
+		}
+	}
+	for _, p := range d.Ports {
+		if p.BindingType == "vhost" {
+			if p.VhostSocket != "" {
+				desiredVhostSocket[p.VhostSocket] = true
+			}
+			continue
+		}
+		desiredTap[fmt.Sprintf("tap%d", p.TapID)] = true
+		if p.BindingType == "kvm" {
+			desiredKvmLink[p.TapName] = true
 		}
 	}
 
-	// Delete managed TAP interfaces and gateway loopbacks.
-	out, _ = a.vpp(ctx, "show", "interface")
+	if d.EVPN == nil {
+		out, _ := a.vpp(ctx, "show", "vxlan", "tunnel")
+		for _, line := range strings.Split(out, "\n") {
+			m := vxlanLineRE.FindStringSubmatch(line)
+			if m == nil || m[1] != localIP {
+				continue
+			}
+			if desiredTunnels[m[2]+"|"+m[3]] {
+				continue
+			}
+			if _, err := a.vpp(ctx, "create", "vxlan", "tunnel", "src", m[1], "dst", m[2], "vni", m[3], "del"); err != nil {
+				return err
+			}
+		}
+	}
+
+	vhostBySocket, _ := a.vhostInterfaces(ctx)
+	vhostByIface := map[string]string{}
+	for sock, iface := range vhostBySocket {
+		vhostByIface[iface] = sock
+	}
+	out, _ := a.vpp(ctx, "show", "interface")
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -607,25 +807,36 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 		}
 		if m := tapNameRE.FindStringSubmatch(fields[0]); m != nil {
 			id, _ := strconv.Atoi(m[1])
-			if id >= model.FirstTapID {
+			if id >= model.FirstTapID && !desiredTap[fields[0]] {
 				a.vppIgnore(ctx, "delete", "tap", fields[0])
 			}
 			continue
 		}
 		if m := loopNameRE.FindStringSubmatch(fields[0]); m != nil {
 			id, _ := strconv.Atoi(m[1])
-			if id >= model.FirstVNI {
+			if id >= model.FirstVNI && !desiredLoop[fields[0]] {
 				a.vppIgnore(ctx, "delete", "loopback", "interface", "intfc", fields[0])
 			}
 			continue
 		}
 		if vhostIfRE.MatchString(fields[0]) {
-			a.vppIgnore(ctx, "delete", "vhost-user", fields[0])
+			if sock, ok := vhostByIface[fields[0]]; ok && !desiredVhostSocket[sock] {
+				a.vppIgnore(ctx, "delete", "vhost-user", fields[0])
+			}
 		}
 	}
-	_, _ = a.Runner.Run(ctx, "sh", "-c", "rm -f /run/vpp/fabric-vhost-*.sock")
+	if entries, err := os.ReadDir("/run/vpp"); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, "fabric-vhost-") && strings.HasSuffix(name, ".sock") {
+				path := "/run/vpp/" + name
+				if !desiredVhostSocket[path] {
+					_ = os.Remove(path)
+				}
+			}
+		}
+	}
 
-	// Delete managed bridge domains.
 	out, _ = a.vpp(ctx, "show", "bridge-domain")
 	for _, line := range strings.Split(out, "\n") {
 		m := bdLineRE.FindStringSubmatch(line)
@@ -633,13 +844,12 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 			continue
 		}
 		id, _ := strconv.Atoi(m[1])
-		if id < model.FirstVNI {
+		if id < model.FirstVNI || desiredVNI[m[1]] {
 			continue
 		}
 		a.vppIgnore(ctx, "create", "bridge-domain", m[1], "del")
 	}
 
-	// Clear stateful sessions and delete all ACLs created by this agent.
 	a.vppIgnore(ctx, "clear", "acl-plugin", "sessions")
 	out, _ = a.vpp(ctx, "show", "acl-plugin", "acl")
 	var aclIndices []string
@@ -652,11 +862,10 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 		a.vppIgnore(ctx, "delete", "acl-plugin", "acl", "index", idx)
 	}
 
-	// Delete managed routes and VRF tables after their interfaces are gone.
 	out, _ = a.vpp(ctx, "show", "ip", "table")
 	for _, m := range ipTableRE.FindAllStringSubmatch(out, -1) {
 		id, _ := strconv.Atoi(m[1])
-		if id < model.FirstVRF {
+		if id < model.FirstVRF || desiredVRF[m[1]] {
 			continue
 		}
 		if fibOut, err := a.vpp(ctx, "show", "ip", "fib", "table", m[1]); err == nil {
@@ -672,8 +881,6 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 		a.vppIgnore(ctx, "ip", "table", "del", m[1])
 	}
 
-	// Delete managed namespaces that are no longer desired. Keeping desired
-	// namespaces preserves tenant processes during policy updates.
 	out, _ = a.Runner.Run(ctx, "ip", "netns", "list")
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
@@ -683,20 +890,33 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, keepNetNS map[strin
 		_, _ = a.Runner.Run(ctx, "ip", "netns", "del", fields[0])
 	}
 
-	// Delete managed KVM TAP interfaces left in the root namespace.
 	out, _ = a.Runner.Run(ctx, "ip", "-o", "link", "show")
 	for _, line := range strings.Split(out, "\n") {
 		m := linkNameRE.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
-		if regexp.MustCompile(`^fabric\d+$`).MatchString(m[1]) {
+		if regexp.MustCompile(`^fabric\d+$`).MatchString(m[1]) && !desiredKvmLink[m[1]] {
 			_, _ = a.Runner.Run(ctx, "ip", "link", "del", m[1])
 		}
 	}
 
-	// Delete Linux EVPN helper devices owned by the agent.
-	_, _ = a.Runner.Run(ctx, "sh", "-c", `for n in $(ls /sys/class/net 2>/dev/null); do case "$n" in fbr*|fvx*|fdm*|fabric-underlay) ip link del "$n" 2>/dev/null || true;; esac; done`)
+	if entries, err := os.ReadDir("/sys/class/net"); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			switch {
+			case name == "fabric-underlay":
+				if d.EVPN == nil {
+					_, _ = a.Runner.Run(ctx, "ip", "link", "del", name)
+				}
+			case strings.HasPrefix(name, "fbr") || strings.HasPrefix(name, "fvx") || strings.HasPrefix(name, "fdm"):
+				vni := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(name, "fbr"), "fvx"), "fdm")
+				if d.EVPN == nil || !desiredEVPNVNI[vni] {
+					_, _ = a.Runner.Run(ctx, "ip", "link", "del", name)
+				}
+			}
+		}
+	}
 	return nil
 }
 

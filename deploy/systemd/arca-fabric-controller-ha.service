@@ -1,0 +1,17 @@
+[Unit]
+Description=arca-fabric controller (etcd leader election + PostgreSQL)
+After=network-online.target etcd.service
+Wants=network-online.target etcd.service
+
+[Service]
+Type=simple
+User=arca-fabric
+Group=arca-fabric
+EnvironmentFile=/etc/arca-fabric/controller-ha.env
+ExecStart=/usr/local/bin/fabric-controller --listen ${FABRIC_LISTEN} --database ${FABRIC_DATABASE} --etcd-endpoints ${FABRIC_ETCD_ENDPOINTS} --etcd-election-prefix ${FABRIC_ETCD_PREFIX} --etcd-lease-ttl ${FABRIC_ETCD_TTL} --audit ${FABRIC_AUDIT} --audit-retain ${FABRIC_AUDIT_RETAIN} --token ${FABRIC_TOKEN}
+Restart=on-failure
+RestartSec=2
+StateDirectory=arca-fabric
+
+[Install]
+WantedBy=multi-user.target

@@ -31,10 +31,11 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。主 CNI の k3s クラスタでライブ検証済みで、Ingress デフォルト拒否で Pod 間 ping がブロックされ、`ipBlock 10.40.0.0/16` の許可で復旧しました。
 - 単体 Fabric、Multus、主 CNI k3s、Neutron 構成それぞれの IPAM と Security Group の所有者を [docs/lab.ja.md](docs/lab.ja.md) に記載しています。
 - v1.0 運用基盤: サイズローテーション（`-audit-max-bytes`、`-audit-max-files`）と時間ベース保持（`-audit-retain`）対応の監査ログ（`GET /v1/audit`）、Prometheus メトリクス（`GET /metrics`）、直前リビジョンの状態バックアップ／復旧（`state.json.bak`）。
-- v1.0 ラボ計測ハーネス: `scripts/scale-test.sh` と `scripts/upgrade-test.sh`。テナント 50／VPC・Subnet 250／Port 120 までの API レイテンシ、収束時間、テナント間分離、スループット、パケットロス、再起動時間の計測結果は [docs/scale.ja.md](docs/scale.ja.md) に記載しています。
+- v1.0 ラボ計測ハーネス: `scripts/scale-test.sh` と `scripts/upgrade-test.sh`。テナント 50／VPC・Subnet 250／Port 120 までの API レイテンシ、収束時間、テナント間分離、スループット、パケットロス、再起動時間の計測結果は [docs/scale.ja.md](docs/scale.ja.md) に記載しています。インクリメンタルなエージェント再同期により 120 Port 収束 2.558 秒、エージェント再起動ロス 0% を達成しました。
 - v1.0 コントローラのウォームスタンバイ: `fabric-controller --follow <primary-url> --failover-timeout <duration>` がプライマリ状態を複製し、プライマリ到達不能時に自動昇格します。`--fence-command` で昇格前のフェンシング処理を実行し、失敗時は昇格を中止します。昇格・フェンシング・昇格後の変更操作を検証済みです。
 - v1.0 etcd リーダー選出: `--etcd-endpoints` で 3 メンバー etcd クラスタ上のコントローラ候補が選出に参加し、選出されたリーダーのみが API を提供します。リーダー就任時に状態を再読み込みし、リース喪失時にステップダウンします。
-- v1.0 自動 VIP フェイルオーバー: `deploy/keepalived/` の設定がローカルコントローラの `/healthz` を監視し、正常なリーダーへ共有 VIP を移動します。VIP のみを指定したエージェントで 3.3〜4.6 秒の VIP フェイルオーバーを検証済みです。
+- v1.0 自動 VIP フェイルオーバー: `deploy/keepalived/` の設定がローカルコントローラの `/healthz` を監視し、正常なリーダーへ共有 VIP を移動します。VIP のみを指定したエージェントで 3.3〜4.6 秒の VIP フェイルオーバーを検証済みです。パラメータ化テンプレート、`scripts/install-ha-node.sh`、`deploy/systemd/arca-fabric-controller-ha.service` で etcd＋keepalived＋コントローラ構成をパッケージ化しています。
+- インクリメンタルなエージェント再同期: 既存の TAP・loopback・ブリッジドメイン・VRF・静的トンネルを再同期間で保持し、不要なオブジェクトだけを削除、ルート差分も適用します。120 Port 収束 2.558 秒、エージェント再起動ロス 0% を検証済みです。
 - v1.0 PostgreSQL 状態バックエンド: `--database <dsn>` で状態 JSONB を PostgreSQL に保存し、直前リビジョンのバックアップ行を保持します。`--import-state` でファイル状態を移行でき、起動時に破損したメイン行をバックアップから復旧します。リーダーフェイルオーバーをまたぐ永続化と SQL 破損からの復旧を検証済みです。
 - クライアント側フェイルオーバー: `fabric-agent`、`fabric-router-agent`、`fabric-cni` がカンマ区切りのコントローラ URL を受け付け、障害時に次のエンドポイントへ切り替えます。昇格したスタンバイへのエージェント実フェイルオーバーと自動復帰を検証済みです。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。

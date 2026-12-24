@@ -20,14 +20,14 @@ Workload is configurable with `SCALE_TENANTS`, `SCALE_VPCS_PER_TENANT`, and `SCA
 
 Measured results (2026-12-24):
 
-| Metric | Baseline (10 tenants / 50 VPCs / 40 ports) | Larger (20 tenants / 100 VPCs / 80 ports) | Largest (50 tenants / 250 VPCs / 120 ports) |
+| Metric | Baseline (10 tenants / 50 VPCs / 40 ports) | Larger (20 tenants / 100 VPCs / 80 ports) | Largest (50 tenants / 250 VPCs / 120 ports, incremental agent) |
 |---|---|---|---|
 | API mutation requests | 164 | 314 | 684 |
-| API latency average | 11.2 ms | 12.6 ms | 15.0 ms |
-| API latency p50 | 11 ms | 12 ms | 14 ms |
-| API latency p95 | 15 ms | 17 ms | 24 ms |
-| API latency max | 22 ms | 56 ms | 52 ms |
-| Convergence (final mutation to all 3 nodes `in sync`) | 4.572 s | 6.060 s | 9.215 s |
+| API latency average | 11.2 ms | 12.6 ms | 15.7 ms |
+| API latency p50 | 11 ms | 12 ms | 15 ms |
+| API latency p95 | 15 ms | 17 ms | 27 ms |
+| API latency max | 22 ms | 56 ms | 40 ms |
+| Convergence (final mutation to all 3 nodes `in sync`) | 4.572 s | 6.060 s | 2.558 s |
 | Cross-tenant isolation | OK | OK | OK |
 
 Largest run command (with the controller behind the PostgreSQL backend and VIP):
@@ -40,7 +40,7 @@ FABRIC_TOKEN=dev-token FABRIC_SERVER=http://192.168.1.250:8080 \
 
 `convergence` includes creating the VPP TAPs on node1/node2 and 5 netns endpoints across two overlapping-CIDR VPCs. The largest run used PostgreSQL persistence, so the API numbers include the database transaction cost.
 
-Note: during cleanup of the 120-port largest run, rapid mass deletion of TAPs/bridge domains triggered a VPP 26.10 crash in `l2output_node_fn`; systemd restarted VPP and the agents reconciled back to the remaining state. Incremental (non-teardown) agent reconciliation is a follow-up to reduce this churn.
+The largest run was repeated after making agent reconciliation incremental (existing TAPs, loopbacks, bridge domains, VRFs, and static tunnels are preserved; only stale objects are removed). Convergence dropped from 9.215 s to **2.558 s**, and cleanup of the 120-port run completed without a VPP crash.
 
 ## Rolling restart and failure recovery test
 
@@ -64,7 +64,9 @@ Measured results (2026-12-24):
 | Controller restart max reply gap | 0.104 s | 0.112 s |
 | Throughput before restarts | 47.9 Mbit/s | 75.7 Mbit/s |
 
-HA controller restart/failover with etcd leader election and keepalived VIP (2026-12-24): restarting the leader controller unit recovered `/healthz` through the VIP in **3.358 s** with **0.0%** ping loss and max reply gap 0.104 s; agent restart during the same run took 1.322 s with 30.2% loss and max gap 1.784 s.
+HA controller restart/failover with etcd leader election and keepalived VIP (2026-12-24): restarting the leader controller unit recovered `/healthz` through the VIP in **3.358 s** with **0.0%** ping loss and max reply gap 0.104 s.
+
+After incremental agent reconciliation, restarting node2's agent during continuous ping took **0.481 s** to report `in sync` with **0.0%** ping loss (max gap 0.112 s), and an etcd leader controller restart/failover recovered through the VIP in **4.242 s** with **0.0%** ping loss. The previous teardown/recreate behavior caused ~34% loss during agent restart.
 
 Throughput is a single TCP stream over Fabric VXLAN measured by the Python stdlib probe; values vary with CPU scheduling and stream duration.
 
@@ -159,6 +161,8 @@ Lab verification (2026-12-24): a three-member etcd cluster on node1/node2/node3 
 
 `deploy/keepalived/` contains example keepalived configs for node1/node2 and the health-check script `check-fabric-controller.sh`. The script checks `http://127.0.0.1:8080/healthz`; keepalived lowers priority when the local controller is not serving and advertises the VIP `192.168.1.250/24` from the node whose controller is healthy.
 
+`deploy/etcd/etcd.env.template` and `deploy/keepalived/keepalived.conf.template` are the parameterized templates, and `scripts/install-ha-node.sh` configures the etcd member and keepalived participant on a node from environment variables. `deploy/systemd/arca-fabric-controller-ha.service` plus `controller-ha.env.example` provide a systemd unit for the etcd+PostgreSQL controller. The installer script was exercised on node1 against the live three-member etcd cluster and keepalived VIP configuration.
+
 Lab verification (2026-12-24):
 
 - Agents on node1/node2/node3 were pointed at `FABRIC_CONTROLLER=http://192.168.1.250:8080` and reported `in sync` through the VIP.
@@ -201,7 +205,7 @@ Lab verification (2026-12-24):
 
 - Warm standby, etcd leader election, and keepalived VIP failover are implemented; the etcd/keepalived configs are lab-verified examples rather than a packaged installer.
 - State persistence supports PostgreSQL (`--database`) and the JSON file + `.bak` fallback. PostgreSQL stores the whole state as one JSONB row (not normalized tables).
-- Rapid mass deletion of many ports (120-port scale cleanup) triggered a VPP 26.10 crash in `l2output_node_fn`; VPP auto-restarted and agents reconciled. Incremental agent reconciliation is a follow-up.
+- Incremental agent reconciliation is implemented (120-port convergence 2.558 s, agent restart 0% loss). A VPP 26.10 crash was still observed once when 80 extra TAPs shared the same broadcast domain with active TCP/ICMP traffic (`ip4_sas_by_sw_if_index`); systemd restarted VPP and the agents reconciled. Further VPP port-density testing is a follow-up.
 - Audit log rotates by size and prunes entries by age (`-audit-retain`); it keeps a fixed number of rotated files.
-- Scale numbers cover up to 684 API mutations, 250 VPCs/subnets, and 125 endpoints; still larger-scale testing is needed.
+- Scale numbers cover up to 684 API mutations, 250 VPCs/subnets, and 125 endpoints; still larger-scale and high-fanout traffic testing is needed.
 - Throughput is a single-stream Python TCP probe, not a tuned multi-stream benchmark.

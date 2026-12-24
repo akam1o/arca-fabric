@@ -31,6 +31,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。主 CNI の k3s クラスタでライブ検証済みで、Ingress デフォルト拒否で Pod 間 ping がブロックされ、`ipBlock 10.40.0.0/16` の許可で復旧しました。
 - 単体 Fabric、Multus、主 CNI k3s、Neutron 構成それぞれの IPAM と Security Group の所有者を [docs/lab.ja.md](docs/lab.ja.md) に記載しています。
 - v1.0 運用基盤: 変更操作の監査ログ（`GET /v1/audit`）、Prometheus メトリクス（`GET /metrics`）、直前リビジョンの状態バックアップ／復旧（`state.json.bak`）。
+- v1.0 ラボ計測ハーネス: `scripts/scale-test.sh` と `scripts/upgrade-test.sh`。API レイテンシ、収束時間、テナント間分離、スループット、パケットロス、再起動時間の計測結果は [docs/scale.ja.md](docs/scale.ja.md) に記載しています。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ

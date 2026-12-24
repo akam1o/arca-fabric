@@ -31,6 +31,7 @@ See [v0.7.0 release notes](docs/release-v0.7.0.md) for the full scope and known 
 - `scripts/netpol_controller.py`: polls Kubernetes NetworkPolicies and Pods via kubectl, maps Pod IPs to Fabric ports, translates selected policies (including pod/namespace selectors resolved to pod `/32`s) into per-port Fabric security groups, and updates live ports. Verified live on the primary-CNI k3s cluster: default-deny Ingress blocked Pod-to-Pod ping, and allowing `ipBlock 10.40.0.0/16` restored it.
 - IPAM and security-group ownership for standalone Fabric, Multus, primary-CNI k3s, and Neutron configurations is documented in [docs/lab.md](docs/lab.md).
 - v1.0 operations foundations: append-only mutation audit log (`GET /v1/audit`), Prometheus metrics (`GET /metrics`), and previous-revision state backup/recovery (`state.json.bak`).
+- v1.0 lab scale/recovery harness: `scripts/scale-test.sh` and `scripts/upgrade-test.sh` with measured API latency, convergence, cross-tenant isolation, throughput, packet loss, and restart durations in [docs/scale.md](docs/scale.md).
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.

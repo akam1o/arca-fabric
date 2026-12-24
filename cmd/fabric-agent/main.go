@@ -15,7 +15,7 @@ import (
 func main() {
 	var (
 		node       = flag.String("node", "", "compute node name (must exist in the controller)")
-		controller = flag.String("controller", "http://127.0.0.1:8080", "controller URL")
+		controller = flag.String("controller", "http://127.0.0.1:8080", "controller URL or comma-separated list for failover")
 		token      = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
 		underlayIf = flag.String("underlay-if", "ens19", "Linux interface used as the VPP VXLAN underlay")
 		vppctl     = flag.String("vppctl", "vppctl", "path to vppctl")

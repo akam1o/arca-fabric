@@ -18,11 +18,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akam1o/arca-fabric/internal/ctrlurl"
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
 type routerAgent struct {
 	controller     string
+	controllers    []string
+	controllerIdx  int
 	token          string
 	arca           string
 	vppctl         string
@@ -37,7 +40,33 @@ type routerAgent struct {
 }
 
 func (a *routerAgent) fetchDesired(ctx context.Context) (*model.RouterDesired, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(a.controller, "/")+"/v1/router/desired", nil)
+	urls := a.controllers
+	if len(urls) == 0 {
+		urls = []string{strings.TrimRight(a.controller, "/")}
+	}
+	var lastErr error
+	for i := 0; i < len(urls); i++ {
+		idx := (a.controllerIdx + i) % len(urls)
+		out, err := a.fetchDesiredFrom(ctx, urls[idx])
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		if idx != a.controllerIdx {
+			log.Printf("controller failover: switched to %s", urls[idx])
+			a.controllerIdx = idx
+			a.controller = urls[idx]
+		}
+		return out, nil
+	}
+	return nil, lastErr
+}
+
+func (a *routerAgent) fetchDesiredFrom(ctx context.Context, base string) (*model.RouterDesired, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/router/desired", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +260,7 @@ func (a *routerAgent) sync(ctx context.Context) error {
 
 func main() {
 	var (
-		controller     = flag.String("controller", "http://127.0.0.1:8080", "controller URL")
+		controller     = flag.String("controller", "http://127.0.0.1:8080", "controller URL or comma-separated list for failover")
 		token          = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
 		arca           = flag.String("arca", "arca", "path to arca CLI")
 		vppctl         = flag.String("vppctl", "vppctl", "path to vppctl for floating-IP static mappings")
@@ -249,8 +278,12 @@ func main() {
 		log.Fatal("--outside-address, --outside-gateway and --nat-pool are required")
 	}
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	controllers := ctrlurl.Parse(*controller)
+	if len(controllers) == 0 {
+		controllers = []string{strings.TrimRight(*controller, "/")}
+	}
 	a := &routerAgent{
-		controller: *controller, token: *token, arca: *arca, vppctl: *vppctl, hostname: *hostname,
+		controller: controllers[0], controllers: controllers, token: *token, arca: *arca, vppctl: *vppctl, hostname: *hostname,
 		insideIf: *insideIf, outsideIf: *outsideIf,
 		outsideAddress: *outsideAddress, outsideGateway: *outsideGateway, natPool: *natPool,
 	}

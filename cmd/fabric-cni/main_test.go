@@ -2,9 +2,48 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestAPIClientFailsOverControllers(t *testing.T) {
+	badHits := 0
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		badHits++
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer bad.Close()
+	goodHits := 0
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goodHits++
+		_, _ = w.Write([]byte(`{"name":"n1"}`))
+	}))
+	defer good.Close()
+	api := &apiClient{
+		base:  bad.URL,
+		bases: []string{bad.URL, good.URL},
+		token: "tok",
+		http:  &http.Client{Timeout: time.Second},
+	}
+	var node struct {
+		Name string `json:"name"`
+	}
+	if err := api.do(http.MethodGet, "/v1/nodes/n1", nil, &node); err != nil {
+		t.Fatal(err)
+	}
+	if node.Name != "n1" || api.base != good.URL {
+		t.Fatalf("unexpected failover result node=%+v base=%s", node, api.base)
+	}
+	if err := api.do(http.MethodGet, "/v1/nodes/n1", nil, &node); err != nil {
+		t.Fatal(err)
+	}
+	if badHits != 1 || goodHits != 2 {
+		t.Fatalf("sticky hits bad=%d good=%d, want 1/2", badHits, goodHits)
+	}
+}
 
 func TestShortHashIsDeterministic(t *testing.T) {
 	a := shortHash("container-1|net1")

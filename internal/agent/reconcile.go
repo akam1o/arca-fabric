@@ -42,6 +42,8 @@ type Agent struct {
 }
 
 func NewAgent(node, controllerURL, token, underlayIf, vppctl string) *Agent {
+	client := NewClient(controllerURL, token)
+	client.Logf = log.Printf
 	return &Agent{
 		Node:              node,
 		ControllerURL:     controllerURL,
@@ -49,7 +51,7 @@ func NewAgent(node, controllerURL, token, underlayIf, vppctl string) *Agent {
 		UnderlayInterface: underlayIf,
 		VPPCTL:            vppctl,
 		Runner:            ExecRunner{},
-		Client:            NewClient(controllerURL, token),
+		Client:            client,
 		Logf:              log.Printf,
 	}
 }

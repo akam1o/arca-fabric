@@ -33,6 +33,7 @@ See [v0.7.0 release notes](docs/release-v0.7.0.md) for the full scope and known 
 - v1.0 operations foundations: append-only mutation audit log (`GET /v1/audit`) with size-based rotation (`-audit-max-bytes`, `-audit-max-files`), Prometheus metrics (`GET /metrics`), and previous-revision state backup/recovery (`state.json.bak`).
 - v1.0 lab scale/recovery harness: `scripts/scale-test.sh` and `scripts/upgrade-test.sh` with measured API latency, convergence, cross-tenant isolation, throughput, packet loss, and restart durations at up to 100 VPCs/subnets and 80 ports in [docs/scale.md](docs/scale.md).
 - v1.0 controller warm standby: `fabric-controller --follow <primary-url> --failover-timeout <duration>` mirrors primary state and promotes itself when the primary is unreachable; verified failover and mutation on the promoted standby.
+- Client failover: `fabric-agent`, `fabric-router-agent`, and `fabric-cni` accept comma-separated controller URLs and switch to the next endpoint on failure; verified live agent failover to a promoted standby and automatic switch-back.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.

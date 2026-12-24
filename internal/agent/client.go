@@ -8,39 +8,91 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/akam1o/arca-fabric/internal/ctrlurl"
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
 type Client struct {
-	BaseURL string
-	Token   string
-	HTTP    *http.Client
+	BaseURL  string
+	BaseURLs []string
+	Token    string
+	HTTP     *http.Client
+	Logf     func(format string, args ...any)
+
+	mu     sync.Mutex
+	active int
 }
 
 func NewClient(baseURL, token string) *Client {
+	urls := ctrlurl.Parse(baseURL)
+	if len(urls) == 0 {
+		urls = []string{strings.TrimRight(baseURL, "/")}
+	}
 	return &Client{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		Token:   token,
-		HTTP:    &http.Client{Timeout: 10 * time.Second},
+		BaseURL:  urls[0],
+		BaseURLs: urls,
+		Token:    token,
+		HTTP:     &http.Client{Timeout: 10 * time.Second},
+	}
+}
+
+func (c *Client) logf(format string, args ...any) {
+	if c.Logf != nil {
+		c.Logf(format, args...)
 	}
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
-	var r io.Reader
+	var payload []byte
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		r = bytes.NewReader(data)
+		payload = data
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, r)
+	c.mu.Lock()
+	urls := append([]string(nil), c.BaseURLs...)
+	start := c.active
+	c.mu.Unlock()
+	if len(urls) == 0 {
+		urls = []string{c.BaseURL}
+	}
+	var lastErr error
+	for i := 0; i < len(urls); i++ {
+		idx := (start + i) % len(urls)
+		if err := c.doURL(ctx, urls[idx], method, path, payload, out); err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		if idx != start {
+			c.mu.Lock()
+			c.active = idx
+			c.BaseURL = urls[idx]
+			c.mu.Unlock()
+			c.logf("controller failover: switched to %s", urls[idx])
+		}
+		return nil
+	}
+	return lastErr
+}
+
+func (c *Client) doURL(ctx context.Context, base, method, path string, payload []byte, out any) error {
+	var r io.Reader
+	if payload != nil {
+		r = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, r)
 	if err != nil {
 		return err
 	}
-	if body != nil {
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.Token != "" {

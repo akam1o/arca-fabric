@@ -33,6 +33,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - v1.0 運用基盤: サイズローテーション対応の監査ログ（`GET /v1/audit`、`-audit-max-bytes`、`-audit-max-files`）、Prometheus メトリクス（`GET /metrics`）、直前リビジョンの状態バックアップ／復旧（`state.json.bak`）。
 - v1.0 ラボ計測ハーネス: `scripts/scale-test.sh` と `scripts/upgrade-test.sh`。VPC/Subnet 100・Port 80 までの API レイテンシ、収束時間、テナント間分離、スループット、パケットロス、再起動時間の計測結果は [docs/scale.ja.md](docs/scale.ja.md) に記載しています。
 - v1.0 コントローラのウォームスタンバイ: `fabric-controller --follow <primary-url> --failover-timeout <duration>` がプライマリ状態を複製し、プライマリ到達不能時に自動昇格します。昇格と昇格後の変更操作を検証済みです。
+- クライアント側フェイルオーバー: `fabric-agent`、`fabric-router-agent`、`fabric-cni` がカンマ区切りのコントローラ URL を受け付け、障害時に次のエンドポイントへ切り替えます。昇格したスタンバイへのエージェント実フェイルオーバーと自動復帰を検証済みです。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ

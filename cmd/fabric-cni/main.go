@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/akam1o/arca-fabric/internal/ctrlurl"
 )
 
 const (
@@ -36,9 +38,11 @@ type netConf struct {
 }
 
 type apiClient struct {
-	base  string
-	token string
-	http  *http.Client
+	base   string
+	bases  []string
+	active int
+	token  string
+	http   *http.Client
 }
 
 type httpStatusError struct {
@@ -51,19 +55,44 @@ func (e *httpStatusError) Error() string {
 }
 
 func (c *apiClient) do(method, path string, body any, out any) error {
-	var r io.Reader
+	var payload []byte
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		r = bytes.NewReader(data)
+		payload = data
 	}
-	req, err := http.NewRequest(method, c.base+path, r)
+	bases := c.bases
+	if len(bases) == 0 {
+		bases = []string{c.base}
+	}
+	var lastErr error
+	for i := 0; i < len(bases); i++ {
+		idx := (c.active + i) % len(bases)
+		if err := c.doBase(bases[idx], method, path, payload, out); err != nil {
+			lastErr = err
+			continue
+		}
+		if idx != c.active {
+			c.active = idx
+			c.base = bases[idx]
+		}
+		return nil
+	}
+	return lastErr
+}
+
+func (c *apiClient) doBase(base, method, path string, payload []byte, out any) error {
+	var r io.Reader
+	if payload != nil {
+		r = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequest(method, base+path, r)
 	if err != nil {
 		return err
 	}
-	if body != nil {
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.token != "" {
@@ -221,8 +250,13 @@ func run() error {
 	if containerID == "" || ifname == "" {
 		return errors.New("CNI_CONTAINERID and CNI_IFNAME are required")
 	}
+	bases := ctrlurl.Parse(cfg.Controller)
+	if len(bases) == 0 {
+		bases = []string{strings.TrimRight(cfg.Controller, "/")}
+	}
 	api := &apiClient{
-		base:  strings.TrimRight(cfg.Controller, "/"),
+		base:  bases[0],
+		bases: bases,
 		token: cfg.Token,
 		http:  &http.Client{Timeout: 10 * time.Second},
 	}

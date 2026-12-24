@@ -85,13 +85,17 @@ fabric-controller \
 
 While following, the standby does not listen on the API port. If the primary is unreachable for at least `--failover-timeout`, the standby promotes itself, starts serving the API from its local state, and logs `promoted from standby`. Use `--failover-timeout 0` for a warm standby that never auto-promotes (promote manually by restarting without `--follow`).
 
+Clients (`fabric-agent`, `fabric-router-agent`, and `fabric-cni`) accept a comma-separated controller list (for example `--controller http://node1:8080,http://node2:8080` or `"controller": "http://node1:8080,http://node2:8080"`). They try the active controller first and fail over to the next URL on error, staying on the last working endpoint until it fails.
+
 Lab verification (2026-12-24):
 
 - Standby on node2 followed the primary on node1, synchronized state revision 1132 (3 tenants, 3 VPCs), and did not listen on port 8080 while the primary was healthy.
 - Stopping the primary controller on node1 caused the standby to log `standby sync failed` and promote after the 3 s failover timeout; node2:8080 served `/healthz`, `/v1/state` (revision 1132), and `/v1/tenants`.
 - A tenant create/delete on the promoted controller succeeded (`201`/`204`, revision 1134). The promoted state was copied back to node1 and the original controller restarted at revision 1134.
+- Agents on node1/node2/node3 configured with `FABRIC_CONTROLLER=http://192.168.1.37:8080,http://192.168.1.38:8080` logged `controller failover: switched to http://192.168.1.38:8080` and reported `in sync` to the promoted standby. After stopping the standby and restarting node1, the agents automatically switched back to `http://192.168.1.37:8080`.
+- Router-agent and CNI failover paths are covered by unit tests (`TestFetchDesiredFailsOverControllers`, `TestAPIClientFailsOverControllers`, `TestClientFailsOverControllers`).
 
-Caveat: this is a warm standby, not a full consensus cluster. Clients/agents must reach the active controller through a VIP/load balancer/DNS, and split-brain prevention requires operator fencing or stopping the old primary before promotion.
+Caveat: this is a warm standby, not a full consensus cluster. Clients need the controller list (or a VIP/load balancer/DNS), and split-brain prevention requires operator fencing or stopping the old primary before promotion.
 
 ## Recovery procedures
 

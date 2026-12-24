@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -36,6 +40,35 @@ func TestRenderGatewayConfig(t *testing.T) {
 	}
 	if strings.Contains(empty, "nat44") || strings.Contains(empty, "ge-0/0/0") {
 		t.Fatalf("empty desired should remove inside/NAT config:\n%s", empty)
+	}
+}
+
+func TestFetchDesiredFailsOverControllers(t *testing.T) {
+	badHits := 0
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		badHits++
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer bad.Close()
+	goodHits := 0
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goodHits++
+		_ = json.NewEncoder(w).Encode(model.RouterDesired{Revision: 9})
+	}))
+	defer good.Close()
+	a := &routerAgent{controller: bad.URL, controllers: []string{bad.URL, good.URL}, token: "tok"}
+	d, err := a.fetchDesired(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Revision != 9 || a.controller != good.URL {
+		t.Fatalf("unexpected desired=%+v controller=%s", d, a.controller)
+	}
+	if _, err := a.fetchDesired(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if badHits != 1 || goodHits != 2 {
+		t.Fatalf("sticky hits bad=%d good=%d, want 1/2", badHits, goodHits)
 	}
 }
 

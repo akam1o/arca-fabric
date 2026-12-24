@@ -265,6 +265,7 @@ A third compute node `node3` was added at `192.168.1.40` with underlay `10.255.0
 
 - Added `scripts/netpol_to_fabric_sg.py` to translate Kubernetes NetworkPolicy ingress/egress rules into Fabric security-group rules.
 - Verified with a sample policy: an `ipBlock` `10.0.0.0/16` TCP/8080 ingress rule was translated, while an unresolved `podSelector` egress peer was reported as a warning instead of being widened to `0.0.0.0/0`.
+- Added `PUT /v1/ports/{id}` and `fabricctl port update <id> --sg ...` so a NetworkPolicy controller can update security groups on existing ports; the agent reconciles the ACLs on the next poll.
 
 ## Notes
 

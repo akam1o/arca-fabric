@@ -51,6 +51,7 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /v1/ports", s.handleCreatePort)
 	s.Mux.HandleFunc("GET /v1/ports", s.handleListPorts)
 	s.Mux.HandleFunc("GET /v1/ports/{id}", s.handleGetPort)
+	s.Mux.HandleFunc("PUT /v1/ports/{id}", s.handleUpdatePort)
 	s.Mux.HandleFunc("DELETE /v1/ports/{id}", s.handleDeletePort)
 
 	s.Mux.HandleFunc("POST /v1/security-groups", s.handleCreateSecurityGroup)
@@ -434,6 +435,28 @@ func (s *Server) handleGetPort(w http.ResponseWriter, r *http.Request) {
 		}
 		out = p
 		return nil
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		SecurityGroupIDs []string `json:"security_groups"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var out *model.Port
+	err := s.Store.Update(func(st *model.State) error {
+		var err error
+		out, err = UpdatePortSecurityGroups(st, id, req.SecurityGroupIDs)
+		return err
 	})
 	if err != nil {
 		writeServiceError(w, err)

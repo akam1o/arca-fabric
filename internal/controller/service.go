@@ -812,6 +812,31 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 	return p, nil
 }
 
+func UpdatePortSecurityGroups(st *model.State, id string, sgIDs []string) (*model.Port, error) {
+	p, ok := st.Ports[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: port %q", ErrNotFound, id)
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(sgIDs))
+	for _, sgID := range sgIDs {
+		sg, ok := st.SecurityGroups[sgID]
+		if !ok {
+			return nil, fmt.Errorf("%w: security group %q", ErrNotFound, sgID)
+		}
+		if sg.VPCID != p.VPCID {
+			return nil, fmt.Errorf("%w: security group %q belongs to vpc %q, not %q", ErrInvalid, sgID, sg.VPCID, p.VPCID)
+		}
+		if !seen[sgID] {
+			seen[sgID] = true
+			out = append(out, sgID)
+		}
+	}
+	sort.Strings(out)
+	p.SecurityGroupIDs = out
+	return p, nil
+}
+
 func DeletePort(st *model.State, id string) error {
 	if _, ok := st.Ports[id]; !ok {
 		return fmt.Errorf("%w: port %q", ErrNotFound, id)

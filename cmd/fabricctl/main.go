@@ -606,6 +606,23 @@ func runPort(c *client, action string, args []string) error {
 	switch action {
 	case "list":
 		return c.print(http.MethodGet, "/v1/ports", nil)
+	case "update":
+		fs := flag.NewFlagSet("port update", flag.ContinueOnError)
+		sgs := fs.String("sg", "", "comma-separated security group ids (empty to clear)")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: fabricctl port update <id> --sg SG1,SG2")
+		}
+		ids := []string{}
+		for _, s := range strings.Split(*sgs, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				ids = append(ids, s)
+			}
+		}
+		return c.print(http.MethodPut, "/v1/ports/"+pos[0], map[string]any{"security_groups": ids})
 	case "delete":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: fabricctl port delete <id>")

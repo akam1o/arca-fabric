@@ -175,6 +175,9 @@ echo "deleted port unreachable and namespace removed: OK"
 say "phase 1: recreate the port"
 port_create "p-a2-${RUN}" --subnet "$SUB_A" --ip 10.0.1.11 --node "$NODE2" --type netns --netns "$NS_A2" >/dev/null
 wait_ready "$NODE2" || fail "node2 did not converge after recreate"
+# Recreating a port assigns a new MAC; flush the stale neighbor entry in the
+# peer namespace before checking connectivity.
+sudo ip netns exec "$NS_A1" ip neigh del 10.0.1.11 dev eth0 2>/dev/null || true
 local_ping "$NS_A1" -c 2 -W 2 10.0.1.11 >/dev/null || fail "recreated port is unreachable"
 echo "recreated port reachable: OK"
 

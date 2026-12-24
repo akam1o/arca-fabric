@@ -6,9 +6,13 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 全体計画は [ROADMAP.ja.md](ROADMAP.ja.md) を参照してください。
 
-## 現在の状態: EVPN Type 3 アルファ、arca-router 外部ゲートウェイ
+## 現在の状態: v0.7.0
 
-`v0.3.0` をタグ付け済みです。ロードマップの最初の 3 マイルストーンに加え、2 つのスライスを実装しています。
+全範囲と既知の制限は [v0.7.0 リリースノート](docs/release-v0.7.0.ja.md) を参照してください。
+
+## 機能
+
+`v0.7.0` をタグ付け済みです。ロードマップの v0.7 までの全マイルストーンを実装しています。
 
 - Compute ノード上の FRR を使った BGP EVPN Type 3（IMET）のリモート VTEP 学習と Type 2 の MAC 広告。有効化すると静的 VXLAN トンネルを作成せず、学習した VTEP に応じて VPP の VXLAN トンネルを作成・削除し、ローカル MAC を Linux ダミー／ブリッジ経由で広告、リモート MAC を FRR の状態から VPP の L2 FIB に登録・削除します。
 - VPC のトランジット Subnet を `arca-router` の内側インターフェースへ接続する `Gateway` リソース。エージェントが VPC VRF にルータ経由のデフォルトルートを設定します。
@@ -30,7 +34,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
 - ノードごとの目標状態を FD.io VPP に反映するエージェント
-- Compute 間の静的 VXLAN トンネル。Subnet ごとに 1 つのブリッジドメインと VNI を割り当て
+- Compute 間の VXLAN トンネル（静的または EVPN 学習）。Subnet ごとに 1 つのブリッジドメインと VNI を割り当て
 - 分散ルーティング: 各 Compute が VPC 用 VRF と稼働 Subnet ごとのゲートウェイ BVI を持ち、外部ルータなしで Subnet 間通信が可能
 - VPP ACL の `permit+reflect` を使った、Port TAP 単位のステートフル Security Group
 - `local` と `blackhole` を扱う Subnet ごとの Route Table
@@ -40,7 +44,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - `fabricctl` CLI と systemd ユニット
 - Debian 13 の 2 VM、VPP 26.10 で検証済み。v0.1 の通信・分離・復旧、v0.2 の Subnet 間ルーティング・Security Group・Route Table・VRF 分離、v0.3 の k3s + Multus による Pod 通信と同じ VPC への KVM vhost-user VM 接続を確認しています。詳細は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
 
-Fabric のデータプレーンはまだ FRR、BGP EVPN、`arca-router` を使用しません。v0.4／v0.5 で対応予定です。
+v0.4 以降、Fabric のデータプレーンは FRR の BGP EVPN をリモート VTEP／MAC 学習に使用し、v0.5 以降は `arca-router` が外部 NAT44 ゲートウェイと Floating IP を提供します。
 
 ## アーキテクチャ
 

@@ -6,9 +6,13 @@ arca-fabric is a self-hosted VPC control plane and VPP data plane for KVM virtua
 
 See [ROADMAP.md](ROADMAP.md) for the full plan.
 
-## Current status: EVPN Type 3 alpha, arca-router external gateway
+## Current status: v0.7.0
 
-`v0.3.0` is tagged. The repository implements the first three milestones plus two additional slices:
+See [v0.7.0 release notes](docs/release-v0.7.0.md) for the full scope and known limitations.
+
+## Capabilities
+
+`v0.7.0` is tagged. The repository implements all milestones through v0.7:
 
 - BGP EVPN Type 3 (IMET) remote-VTEP discovery and Type 2 MAC advertisement using FRR on the compute nodes. When enabled, the agent stops creating static VXLAN tunnels, creates/removes VPP VXLAN tunnels from learned VTEPs, advertises local tenant MACs through the Linux dummy/bridge helper, and installs/removes remote MACs in the VPP L2 FIB from FRR state.
 - `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.
@@ -30,7 +34,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
 - Agent that reconciles node-local desired state into FD.io VPP.
-- Static VXLAN tunnels between compute nodes, with one bridge domain and VNI per subnet.
+- VXLAN tunnels between compute nodes (static or EVPN-discovered), with one bridge domain and VNI per subnet.
 - Distributed routing: each compute node has a VPC VRF and a gateway BVI per active subnet, so VMs and Pods can reach other subnets without an external router.
 - Stateful security groups implemented with VPP ACL `permit+reflect` rules on each port TAP.
 - Per-subnet route tables with `local` and `blackhole` routes.
@@ -40,7 +44,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - `fabricctl` CLI and systemd units.
 - Verified on two Debian 13 VMs with VPP 26.10: v0.1 connectivity/isolation/recovery, v0.2 cross-subnet routing/security groups/route tables/VRF isolation, and v0.3 k3s + Multus Pod networking plus a KVM vhost-user VM in the same VPC. See [docs/lab.md](docs/lab.md).
 
-FRR, BGP EVPN, and `arca-router` integration are not used by the Fabric dataplane yet. They are planned for v0.4/v0.5.
+From v0.4 the Fabric dataplane uses FRR BGP EVPN for remote VTEP/MAC discovery, and from v0.5 `arca-router` provides the external NAT44 gateway and Floating IPs.
 
 ## Architecture
 

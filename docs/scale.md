@@ -12,25 +12,32 @@ Run on node1 (the controller host):
 FABRIC_TOKEN=dev-token bash scripts/scale-test.sh
 ```
 
-Workload:
+Workload is configurable with `SCALE_TENANTS`, `SCALE_VPCS_PER_TENANT`, and `SCALE_PORTS`:
 
-- Control plane: 10 tenants, 50 VPCs, 50 subnets.
-- Data plane: 40 `kvm` ports split across node1/node2 in one VPC/subnet.
+- Control plane: `SCALE_TENANTS` tenants, each with `SCALE_VPCS_PER_TENANT` VPCs and subnets.
+- Data plane: `SCALE_PORTS` `kvm` ports split across node1/node2 in one VPC/subnet.
 - Isolation: two tenants with overlapping `10.204.0.0/16` VPCs and `10.204.1.0/24` subnets, using 5 `netns` endpoints across node1/node2.
 
-Measured result (2026-12-24):
+Measured results (2026-12-24):
 
-| Metric | Result |
-|---|---|
-| API mutation requests | 164 |
-| API latency average | 11.2 ms |
-| API latency p50 | 11 ms |
-| API latency p95 | 15 ms |
-| API latency max | 22 ms |
-| Convergence (final mutation to all 3 nodes `in sync`) | 4.572 s |
-| Cross-tenant isolation | OK (A-A and B-B reachable; A could not reach B-only address) |
+| Metric | Baseline (10 tenants / 50 VPCs / 40 ports) | Larger (20 tenants / 100 VPCs / 80 ports) |
+|---|---|---|
+| API mutation requests | 164 | 314 |
+| API latency average | 11.2 ms | 12.6 ms |
+| API latency p50 | 11 ms | 12 ms |
+| API latency p95 | 15 ms | 17 ms |
+| API latency max | 22 ms | 56 ms |
+| Convergence (final mutation to all 3 nodes `in sync`) | 4.572 s | 6.060 s |
+| Cross-tenant isolation | OK | OK |
 
-`convergence` includes creating 40 VPP TAPs on node1/node2 and 5 netns endpoints across two overlapping-CIDR VPCs. The controller state file is fsynced on every mutation; the API numbers include that persistence cost.
+Larger run command:
+
+```bash
+FABRIC_TOKEN=dev-token SCALE_TENANTS=20 SCALE_VPCS_PER_TENANT=5 SCALE_PORTS=80 \
+  bash scripts/scale-test.sh
+```
+
+`convergence` includes creating the VPP TAPs on node1/node2 and 5 netns endpoints across two overlapping-CIDR VPCs. The controller state file is fsynced on every mutation; the API numbers include that persistence cost.
 
 ## Rolling restart and failure recovery test
 
@@ -40,22 +47,27 @@ Run on node1:
 FABRIC_TOKEN=dev-token bash scripts/upgrade-test.sh
 ```
 
-It creates two `netns` endpoints on node1/node2, measures a single TCP stream over Fabric VXLAN, restarts node2's agent during continuous ping, then restarts the controller during continuous ping.
+It creates two `netns` endpoints on node1/node2, measures a single TCP stream over Fabric VXLAN, restarts node2's agent during continuous ping, then restarts the controller during continuous ping. Set `EXTRA_KVM_PORTS=40` to repeat the test with 40 additional `kvm` ports on node1/node2.
 
-Measured result (2026-12-24):
+Measured results (2026-12-24):
 
-| Scenario | Recovery / duration | Ping loss | Max reply gap |
-|---|---|---|---|---|
-| Agent restart on node2 until status `in sync` | 1.325 s | 34.0% | 1.984 s |
-| Controller restart until `/healthz` returns 200 | 0.085 s | 0.0% | 0.104 s |
+| Scenario | Baseline | With 40 extra kvm ports |
+|---|---|---|
+| Agent restart on node2 until status `in sync` | 1.325 s | 2.788 s |
+| Agent restart ping loss | 34.0% | 43.3% |
+| Agent restart max reply gap | 1.984 s | 3.128 s |
+| Controller restart until `/healthz` returns 200 | 0.085 s | 0.089 s |
+| Controller restart ping loss | 0.0% | 0.0% |
+| Controller restart max reply gap | 0.104 s | 0.112 s |
+| Throughput before restarts | 47.9 Mbit/s | 75.7 Mbit/s |
 
-Throughput between the two `netns` endpoints before restarts was **47.9 Mbit/s** (single TCP stream, 3 s send, Python stdlib probe; server and client both measured 47.9 Mbit/s after the stream drained).
+Throughput is a single TCP stream over Fabric VXLAN measured by the Python stdlib probe; values vary with CPU scheduling and stream duration.
 
 Interpretation:
 
-- Restarting an agent reapplies the full node desired state and briefly rebuilds managed VPP objects, causing a short traffic interruption (~2 s in this lab).
+- Restarting an agent reapplies the full node desired state and briefly rebuilds managed VPP objects, causing a short traffic interruption (~2 s baseline, ~3 s with 40 extra ports on each node).
 - Restarting the controller does not interrupt established forwarding; agents keep the last applied state while the controller is down.
-- Controller recovery after restart is fast (~0.1 s), but the controller is still a single instance (no HA yet).
+- Controller recovery after restart is fast (~0.1 s). A warm standby follower is available (see below), but there is no consensus/fencing layer yet.
 
 ## Controller warm standby
 
@@ -111,12 +123,12 @@ Caveat: this is a warm standby, not a full consensus cluster. Clients/agents mus
 
 - Metrics: `curl -s http://127.0.0.1:8080/metrics`
 - Audit log: `curl -s -H "Authorization: Bearer $FABRIC_TOKEN" 'http://127.0.0.1:8080/v1/audit?limit=20'`
-- Audit file: `/var/lib/arca-fabric/audit.log` (JSONL, mutation calls only; node status heartbeats excluded).
+- Audit file: `/var/lib/arca-fabric/audit.log` (JSONL, mutation calls only; node status heartbeats excluded). Rotation is controlled by `-audit-max-bytes` (default 10 MiB) and `-audit-max-files` (default 5); rotated files are named `audit.log.1` … `audit.log.N`. The in-memory `/v1/audit` tail keeps the most recent 1000 entries.
 
 ## Known limitations
 
 - Controller warm standby is implemented, but there is no consensus/leader election, automatic VIP, or fencing; split-brain prevention is an operator responsibility.
 - State persistence is a single JSON file plus previous-revision `.bak`; no external database yet.
-- Audit log has no rotation/retention policy yet.
-- Scale numbers cover 164 API mutations and 45 newly created endpoints; larger-scale testing is still needed.
+- Audit log rotates by size and keeps a fixed number of files; there is no time-based retention policy yet.
+- Scale numbers cover up to 314 API mutations, 100 VPCs/subnets, and 85 endpoints; still larger-scale testing is needed.
 - Throughput is a single-stream Python TCP probe, not a tuned multi-stream benchmark.

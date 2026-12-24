@@ -14,6 +14,7 @@ PEER_SSH=${PEER_SSH:-debian@192.168.1.38}
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new)
 RUN=${RUN:-$$}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+EXTRA_KVM_PORTS=${EXTRA_KVM_PORTS:-0}
 
 export FABRIC_TOKEN
 CTL=(fabricctl --server "$FABRIC_SERVER" --token "$FABRIC_TOKEN")
@@ -95,6 +96,15 @@ PY
 "${CTL[@]}" subnet create "$SUBNET" --vpc "$VPC" --cidr 10.202.1.0/24 >/dev/null; created_subnets+=("$SUBNET")
 "${CTL[@]}" port create "$P1" --subnet "$SUBNET" --ip 10.202.1.10 --node "$NODE1" --type netns --netns "$NS1" >/dev/null; created_ports+=("$P1")
 "${CTL[@]}" port create "$P2" --subnet "$SUBNET" --ip 10.202.1.11 --node "$NODE2" --type netns --netns "$NS2" >/dev/null; created_ports+=("$P2")
+if [ "$EXTRA_KVM_PORTS" -gt 0 ]; then
+  say "creating $EXTRA_KVM_PORTS extra kvm ports for scale"
+  for n in $(seq 1 "$EXTRA_KVM_PORTS"); do
+    if [ $((n % 2)) -eq 1 ]; then node=$NODE1; else node=$NODE2; fi
+    p="upg-kvm-${RUN}-${n}"
+    "${CTL[@]}" port create "$p" --subnet "$SUBNET" --node "$node" --type kvm >/dev/null
+    created_ports+=("$p")
+  done
+fi
 rev=$("${CTL[@]}" state | jq -r .revision)
 wait_revision "$rev" 120 >/dev/null || fail "endpoints did not converge"
 sudo ip netns exec "$NS1" ping -c 2 -W 2 10.202.1.11 >/dev/null || fail "initial connectivity failed"
@@ -152,4 +162,4 @@ parse_ping "$ping2"
 rm -f "$ping2"
 
 say "summary"
-echo "agent_restart_duration_s=$upgrade_s controller_restart_duration_s=$controller_s"
+echo "extra_kvm_ports=$EXTRA_KVM_PORTS agent_restart_duration_s=$upgrade_s controller_restart_duration_s=$controller_s"

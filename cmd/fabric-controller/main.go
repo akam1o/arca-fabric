@@ -20,6 +20,8 @@ func main() {
 		listen          = flag.String("listen", "0.0.0.0:8080", "HTTP listen address")
 		state           = flag.String("state", "/var/lib/arca-fabric/state.json", "persistent state file (empty for memory)")
 		audit           = flag.String("audit", "", "audit log file (default: audit.log next to the state file)")
+		auditMaxBytes   = flag.Int64("audit-max-bytes", 10<<20, "rotate audit log after this many bytes (0 disables rotation)")
+		auditMaxFiles   = flag.Int("audit-max-files", 5, "number of rotated audit log files to keep")
 		token           = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
 		follow          = flag.String("follow", "", "primary controller URL to mirror as a warm standby (empty for active mode)")
 		followInterval  = flag.Duration("follow-interval", time.Second, "standby state poll interval")
@@ -38,7 +40,7 @@ func main() {
 	if auditPath == "" && *state != "" {
 		auditPath = filepath.Join(filepath.Dir(*state), "audit.log")
 	}
-	auditLog, err := controller.OpenAuditLog(auditPath)
+	auditLog, err := controller.OpenAuditLogOptions(auditPath, *auditMaxBytes, *auditMaxFiles)
 	if err != nil {
 		log.Fatalf("open audit log: %v", err)
 	}

@@ -13,6 +13,40 @@ import (
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
+func TestAuditLogRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	audit, err := OpenAuditLogOptions(path, 180, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		audit.Record(AuditEntry{Method: http.MethodPost, Path: "/v1/tenants", Status: http.StatusCreated})
+	}
+	for _, name := range []string{path, path + ".1", path + ".2"} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatalf("expected rotated audit file %s: %v", name, err)
+		}
+		if info.Size() == 0 {
+			t.Fatalf("rotated audit file %s is empty", name)
+		}
+	}
+	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
+		t.Fatalf("expected at most 2 rotated files, .3 stat err=%v", err)
+	}
+	if got := len(audit.Tail(100)); got != 20 {
+		t.Fatalf("in-memory tail = %d, want 20", got)
+	}
+	reloaded, err := OpenAuditLogOptions(path, 180, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(reloaded.Tail(100)); got == 0 || got >= 20 {
+		t.Fatalf("reloaded current audit entries = %d, want between 1 and 19", got)
+	}
+}
+
 func TestAuditMetricsAndBackupRecovery(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.json")

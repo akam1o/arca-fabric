@@ -395,7 +395,13 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 		args = append(args, "host-if-name", p.TapName, "hw-addr", p.MAC)
 		out, err := a.vpp(ctx, args...)
 		if err != nil {
-			return err
+			// A failed earlier reconcile or a delete/create race can leave the
+			// same tap id behind; remove it and retry once.
+			a.vppIgnore(ctx, "delete", "tap", fmt.Sprintf("tap%d", p.TapID))
+			out, err = a.vpp(ctx, args...)
+			if err != nil {
+				return err
+			}
 		}
 		vppTap := firstLine(out)
 		if !tapNameRE.MatchString(vppTap) {

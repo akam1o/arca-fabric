@@ -20,24 +20,27 @@ Workload is configurable with `SCALE_TENANTS`, `SCALE_VPCS_PER_TENANT`, and `SCA
 
 Measured results (2026-12-24):
 
-| Metric | Baseline (10 tenants / 50 VPCs / 40 ports) | Larger (20 tenants / 100 VPCs / 80 ports) |
-|---|---|---|
-| API mutation requests | 164 | 314 |
-| API latency average | 11.2 ms | 12.6 ms |
-| API latency p50 | 11 ms | 12 ms |
-| API latency p95 | 15 ms | 17 ms |
-| API latency max | 22 ms | 56 ms |
-| Convergence (final mutation to all 3 nodes `in sync`) | 4.572 s | 6.060 s |
-| Cross-tenant isolation | OK | OK |
+| Metric | Baseline (10 tenants / 50 VPCs / 40 ports) | Larger (20 tenants / 100 VPCs / 80 ports) | Largest (50 tenants / 250 VPCs / 120 ports) |
+|---|---|---|---|
+| API mutation requests | 164 | 314 | 684 |
+| API latency average | 11.2 ms | 12.6 ms | 15.0 ms |
+| API latency p50 | 11 ms | 12 ms | 14 ms |
+| API latency p95 | 15 ms | 17 ms | 24 ms |
+| API latency max | 22 ms | 56 ms | 52 ms |
+| Convergence (final mutation to all 3 nodes `in sync`) | 4.572 s | 6.060 s | 9.215 s |
+| Cross-tenant isolation | OK | OK | OK |
 
-Larger run command:
+Largest run command (with the controller behind the PostgreSQL backend and VIP):
 
 ```bash
-FABRIC_TOKEN=dev-token SCALE_TENANTS=20 SCALE_VPCS_PER_TENANT=5 SCALE_PORTS=80 \
+FABRIC_TOKEN=dev-token FABRIC_SERVER=http://192.168.1.250:8080 \
+  SCALE_TENANTS=50 SCALE_VPCS_PER_TENANT=5 SCALE_PORTS=120 \
   bash scripts/scale-test.sh
 ```
 
-`convergence` includes creating the VPP TAPs on node1/node2 and 5 netns endpoints across two overlapping-CIDR VPCs. The controller state file is fsynced on every mutation; the API numbers include that persistence cost.
+`convergence` includes creating the VPP TAPs on node1/node2 and 5 netns endpoints across two overlapping-CIDR VPCs. The largest run used PostgreSQL persistence, so the API numbers include the database transaction cost.
+
+Note: during cleanup of the 120-port largest run, rapid mass deletion of TAPs/bridge domains triggered a VPP 26.10 crash in `l2output_node_fn`; systemd restarted VPP and the agents reconciled back to the remaining state. Incremental (non-teardown) agent reconciliation is a follow-up to reduce this churn.
 
 ## Rolling restart and failure recovery test
 
@@ -61,13 +64,15 @@ Measured results (2026-12-24):
 | Controller restart max reply gap | 0.104 s | 0.112 s |
 | Throughput before restarts | 47.9 Mbit/s | 75.7 Mbit/s |
 
+HA controller restart/failover with etcd leader election and keepalived VIP (2026-12-24): restarting the leader controller unit recovered `/healthz` through the VIP in **3.358 s** with **0.0%** ping loss and max reply gap 0.104 s; agent restart during the same run took 1.322 s with 30.2% loss and max gap 1.784 s.
+
 Throughput is a single TCP stream over Fabric VXLAN measured by the Python stdlib probe; values vary with CPU scheduling and stream duration.
 
 Interpretation:
 
-- Restarting an agent reapplies the full node desired state and briefly rebuilds managed VPP objects, causing a short traffic interruption (~2 s baseline, ~3 s with 40 extra ports on each node).
-- Restarting the controller does not interrupt established forwarding; agents keep the last applied state while the controller is down.
-- Controller recovery after restart is fast (~0.1 s). A warm standby follower is available (see below), but there is no consensus/fencing layer yet.
+- Restarting an agent reapplies the full node desired state and briefly rebuilds managed VPP objects, causing a short traffic interruption (~1-3 s in this lab).
+- Restarting/failing over the controller does not interrupt established forwarding; agents keep the last applied state while leadership moves.
+- Controller recovery after restart is fast (~0.1 s single-instance, ~3.4 s with etcd election + VIP failover).
 
 ## Controller warm standby
 
@@ -102,7 +107,63 @@ Lab verification (2026-12-24):
 - Router-agent and CNI failover paths are covered by unit tests (`TestFetchDesiredFailsOverControllers`, `TestAPIClientFailsOverControllers`, `TestClientFailsOverControllers`).
 - Fencing was verified with `--fence-command`: a failing command (`exit 7`) prevented promotion and left the API port closed; a succeeding command (`touch /tmp/fence-ok`) ran before the standby promoted and served `/healthz` and `/v1/state`.
 
-Caveat: this is a warm standby, not a full consensus cluster. Clients need the controller list (or a VIP/load balancer/DNS), and split-brain prevention depends on the operator-provided `--fence-command` succeeding before promotion.
+Caveat: the warm-standby mode is not a consensus cluster. Clients need the controller list (or a VIP/load balancer/DNS), and split-brain prevention depends on the operator-provided `--fence-command` succeeding before promotion.
+
+## PostgreSQL state backend
+
+Pass `--database` to store controller state in PostgreSQL instead of the JSON file:
+
+```bash
+fabric-controller \
+  --listen 0.0.0.0:8080 \
+  --database "postgres://fabric:fabric@192.168.1.40:5432/arca_fabric?sslmode=disable" \
+  --audit /var/lib/arca-fabric-etcd/audit.log \
+  --token "$FABRIC_TOKEN"
+```
+
+- Tables `arca_fabric_state` (id=1, revision, JSONB data) and `arca_fabric_state_backup` (previous revision JSONB) are created automatically.
+- `--import-state <state.json>` migrates an existing file-backed state into the database on startup.
+- Every mutation persists the previous state to the backup row and upserts the new JSONB state in one transaction.
+- On leadership acquisition the controller reloads state from PostgreSQL (`Store.Reload`), so a newly elected leader sees the latest committed state.
+- If the main row is invalid JSON, startup loads the backup row, logs `warning: primary state was invalid; recovered from backup`, and rewrites the main row.
+
+Lab verification (2026-12-24):
+
+- Imported the existing file state (revision 1852, 3 tenants) into PostgreSQL on node3 and served it through the controllers.
+- Created tenant `db-persist-test` on leader node1 (revision 1853), stopped node1, and verified the newly elected leader node2 served the tenant from PostgreSQL; deleting it succeeded (`204`).
+- A separate database recovery test created tenants `t1`/`t2`, corrupted the main JSONB row with SQL, and restarted the controller: it recovered `t1` (revision 2) from `arca_fabric_state_backup` and logged the recovery warning.
+
+## etcd leader election
+
+Set `--etcd-endpoints` to run active/active controller candidates with etcd-backed leader election:
+
+```bash
+fabric-controller \
+  --listen 0.0.0.0:8080 \
+  --database "postgres://fabric:fabric@192.168.1.40:5432/arca_fabric?sslmode=disable" \
+  --etcd-endpoints http://192.168.1.37:2379,http://192.168.1.38:2379,http://192.168.1.40:2379 \
+  --etcd-election-prefix /arca-fabric/controller \
+  --etcd-lease-ttl 5 \
+  --audit /var/lib/arca-fabric-etcd/audit.log \
+  --token "$FABRIC_TOKEN"
+```
+
+- Controllers campaign on an etcd concurrency election using a lease TTL.
+- Only the elected leader listens on the API port and serves requests; other candidates wait in the election.
+- When leadership is lost (process stop or lease expiry), the leader shuts down its API listener and re-enters the election; another candidate is elected and reloads state from PostgreSQL before serving.
+- Combine with the PostgreSQL backend so all candidates share state.
+
+Lab verification (2026-12-24): a three-member etcd cluster on node1/node2/node3 was healthy on all three endpoints. Controllers on node1 and node2 joined the election; node1 was elected first, and after stopping node1's controller unit, node2 was elected leader and served `/v1/state` and mutations. Stopping node2 failed over back to node1.
+
+## Automatic VIP failover (keepalived)
+
+`deploy/keepalived/` contains example keepalived configs for node1/node2 and the health-check script `check-fabric-controller.sh`. The script checks `http://127.0.0.1:8080/healthz`; keepalived lowers priority when the local controller is not serving and advertises the VIP `192.168.1.250/24` from the node whose controller is healthy.
+
+Lab verification (2026-12-24):
+
+- Agents on node1/node2/node3 were pointed at `FABRIC_CONTROLLER=http://192.168.1.250:8080` and reported `in sync` through the VIP.
+- Stopping the leader controller on node1 moved the VIP to node2 and restored API via the VIP in **4.598 s**; stopping the node2 leader moved the VIP back to node1 in **3.353 s**.
+- The VIP owner always matched the etcd-elected leader because keepalived tracks local controller health; agents pointing only at the VIP stayed on the active controller through failover.
 
 ## Recovery procedures
 
@@ -138,8 +199,9 @@ Caveat: this is a warm standby, not a full consensus cluster. Clients need the c
 
 ## Known limitations
 
-- Controller warm standby and a fencing-command hook are implemented, but there is no consensus/leader election or automatic VIP; split-brain prevention depends on the operator-provided fence command.
-- State persistence is a single JSON file plus previous-revision `.bak`; no external database yet.
+- Warm standby, etcd leader election, and keepalived VIP failover are implemented; the etcd/keepalived configs are lab-verified examples rather than a packaged installer.
+- State persistence supports PostgreSQL (`--database`) and the JSON file + `.bak` fallback. PostgreSQL stores the whole state as one JSONB row (not normalized tables).
+- Rapid mass deletion of many ports (120-port scale cleanup) triggered a VPP 26.10 crash in `l2output_node_fn`; VPP auto-restarted and agents reconciled. Incremental agent reconciliation is a follow-up.
 - Audit log rotates by size and prunes entries by age (`-audit-retain`); it keeps a fixed number of rotated files.
-- Scale numbers cover up to 314 API mutations, 100 VPCs/subnets, and 85 endpoints; still larger-scale testing is needed.
+- Scale numbers cover up to 684 API mutations, 250 VPCs/subnets, and 125 endpoints; still larger-scale testing is needed.
 - Throughput is a single-stream Python TCP probe, not a tuned multi-stream benchmark.

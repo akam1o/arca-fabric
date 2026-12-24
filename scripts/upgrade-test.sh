@@ -15,6 +15,8 @@ SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new)
 RUN=${RUN:-$$}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 EXTRA_KVM_PORTS=${EXTRA_KVM_PORTS:-0}
+CONTROLLER_RESTART_CMD=${CONTROLLER_RESTART_CMD:-"sudo systemctl restart arca-fabric-controller"}
+CONTROLLER_HEALTH_URL=${CONTROLLER_HEALTH_URL:-http://127.0.0.1:8080/healthz}
 
 export FABRIC_TOKEN
 CTL=(fabricctl --server "$FABRIC_SERVER" --token "$FABRIC_TOKEN")
@@ -140,15 +142,15 @@ echo "agent_restart_duration_s=$upgrade_s"
 parse_ping "$ping1"
 rm -f "$ping1"
 
-say "controller restart: $NODE1 during continuous ping"
+say "controller restart/failover during continuous ping"
 ping2=$(mktemp)
 sudo ip netns exec "$NS1" ping -i 0.1 -D 10.202.1.11 >"$ping2" 2>&1 &
 ping_pid=$!
 sleep 2
 t0=$(date +%s%N)
-sudo systemctl restart arca-fabric-controller
-for _ in $(seq 1 200); do
-  if curl -s -m 0.5 -o /dev/null http://127.0.0.1:8080/healthz; then break; fi
+bash -c "$CONTROLLER_RESTART_CMD"
+for _ in $(seq 1 400); do
+  if curl -s -m 0.5 -o /dev/null "$CONTROLLER_HEALTH_URL"; then break; fi
   sleep 0.05
 done
 t1=$(date +%s%N)

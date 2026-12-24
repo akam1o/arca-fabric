@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -15,12 +16,15 @@ import (
 	"time"
 
 	"github.com/akam1o/arca-fabric/internal/controller"
+	"github.com/akam1o/arca-fabric/internal/ctrlurl"
 )
 
 func main() {
 	var (
 		listen          = flag.String("listen", "0.0.0.0:8080", "HTTP listen address")
 		state           = flag.String("state", "/var/lib/arca-fabric/state.json", "persistent state file (empty for memory)")
+		database        = flag.String("database", "", "PostgreSQL DSN for state storage (overrides -state)")
+		importState     = flag.String("import-state", "", "JSON state file to import into the database on startup")
 		audit           = flag.String("audit", "", "audit log file (default: audit.log next to the state file)")
 		auditMaxBytes   = flag.Int64("audit-max-bytes", 10<<20, "rotate audit log after this many bytes (0 disables rotation)")
 		auditMaxFiles   = flag.Int("audit-max-files", 5, "number of rotated audit log files to keep")
@@ -29,20 +33,38 @@ func main() {
 		follow          = flag.String("follow", "", "primary controller URL to mirror as a warm standby (empty for active mode)")
 		followInterval  = flag.Duration("follow-interval", time.Second, "standby state poll interval")
 		failoverTimeout = flag.Duration("failover-timeout", 5*time.Second, "promote standby after primary is unreachable for this long (0 disables automatic promotion)")
-		fenceCommand    = flag.String("fence-command", "", "shell command to run before promoting a standby (e.g. stop/fence the old primary)")
+		fenceCommand    = flag.String("fence-command", "", "shell command to run before promoting a standby or etcd leader (e.g. stop/fence the old primary)")
+		etcdEndpoints   = flag.String("etcd-endpoints", "", "comma-separated etcd endpoints for leader election (enables consensus mode)")
+		etcdPrefix      = flag.String("etcd-election-prefix", "/arca-fabric/controller", "etcd election key prefix")
+		etcdTTL         = flag.Int("etcd-lease-ttl", 5, "etcd session lease TTL in seconds")
 	)
 	flag.Parse()
 
-	store, err := controller.OpenStore(*state)
+	var store *controller.Store
+	var err error
+	if *database != "" {
+		store, err = controller.OpenPostgresStore(*database)
+	} else {
+		store, err = controller.OpenStore(*state)
+	}
 	if err != nil {
 		log.Fatalf("open store: %v", err)
 	}
+	if *importState != "" {
+		if err := store.ImportFile(*importState); err != nil {
+			log.Fatalf("import state %s: %v", *importState, err)
+		}
+		log.Printf("imported state from %s", *importState)
+	}
 	if store.RecoveredFromBackup {
-		log.Printf("warning: primary state %s was invalid; recovered from %s.bak", *state, *state)
+		log.Printf("warning: primary state was invalid; recovered from backup")
 	}
 	auditPath := *audit
 	if auditPath == "" && *state != "" {
 		auditPath = filepath.Join(filepath.Dir(*state), "audit.log")
+	}
+	if auditPath == "" && *database != "" {
+		auditPath = "/var/lib/arca-fabric/audit.log"
 	}
 	auditLog, err := controller.OpenAuditLogWithRetention(auditPath, *auditMaxBytes, *auditMaxFiles, *auditRetain)
 	if err != nil {
@@ -50,40 +72,13 @@ func main() {
 	}
 	api := controller.NewServer(store, *token)
 	api.Audit = auditLog
-	srv := &http.Server{
-		Addr:              *listen,
-		Handler:           api,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+	stateDesc := "state=" + *state
+	if *database != "" {
+		stateDesc = "database=postgres"
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if *follow != "" {
-		follower := controller.NewFollower(*follow, *token, store, *followInterval)
-		follower.Logf = log.Printf
-		log.Printf("arca-fabric controller standby: following %s (state=%s, failover-timeout=%s)", *follow, *state, *failoverTimeout)
-		if err := follower.Wait(ctx, *failoverTimeout); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return
-			}
-			log.Fatalf("standby: %v", err)
-		}
-		if *fenceCommand != "" {
-			log.Printf("running fence command before promotion: %s", *fenceCommand)
-			out, err := exec.CommandContext(ctx, "sh", "-c", *fenceCommand).CombinedOutput()
-			if err != nil {
-				log.Fatalf("fence command failed (not promoting): %v: %s", err, strings.TrimSpace(string(out)))
-			}
-			if text := strings.TrimSpace(string(out)); text != "" {
-				log.Printf("fence command output: %s", text)
-			}
-			log.Printf("fence command succeeded")
-		}
-		log.Printf("arca-fabric controller promoted from standby (state revision synced)")
-	}
 	if *auditRetain > 0 && auditPath != "" {
 		go func() {
 			ticker := time.NewTicker(time.Hour)
@@ -100,14 +95,88 @@ func main() {
 			}
 		}()
 	}
+
+	if *etcdEndpoints != "" {
+		endpoints := ctrlurl.Parse(*etcdEndpoints)
+		host, _ := os.Hostname()
+		identity := fmt.Sprintf("%s-%d", host, os.Getpid())
+		log.Printf("arca-fabric controller consensus mode: etcd=%v prefix=%s identity=%s", endpoints, *etcdPrefix, identity)
+		err := controller.Campaign(ctx, controller.ElectionConfig{
+			Endpoints: endpoints,
+			Prefix:    *etcdPrefix,
+			Identity:  identity,
+			TTL:       *etcdTTL,
+			Logf:      log.Printf,
+		}, func(leaderCtx context.Context) error {
+			if err := store.Reload(); err != nil {
+				return fmt.Errorf("reload state on leadership: %w", err)
+			}
+			if *fenceCommand != "" {
+				if err := runFenceCommand(leaderCtx, *fenceCommand); err != nil {
+					return err
+				}
+			}
+			return serveAPI(leaderCtx, *listen, api, stateDesc)
+		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	if *follow != "" {
+		follower := controller.NewFollower(*follow, *token, store, *followInterval)
+		follower.Logf = log.Printf
+		log.Printf("arca-fabric controller standby: following %s (%s, failover-timeout=%s)", *follow, stateDesc, *failoverTimeout)
+		if err := follower.Wait(ctx, *failoverTimeout); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			log.Fatalf("standby: %v", err)
+		}
+		if *fenceCommand != "" {
+			if err := runFenceCommand(ctx, *fenceCommand); err != nil {
+				log.Fatalf("fence command failed (not promoting): %v", err)
+			}
+		}
+		log.Printf("arca-fabric controller promoted from standby (state revision synced)")
+	}
+	if err := serveAPI(ctx, *listen, api, stateDesc); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func runFenceCommand(ctx context.Context, command string) error {
+	log.Printf("running fence command: %s", command)
+	out, err := exec.CommandContext(ctx, "sh", "-c", command).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	if text := strings.TrimSpace(string(out)); text != "" {
+		log.Printf("fence command output: %s", text)
+	}
+	log.Printf("fence command succeeded")
+	return nil
+}
+
+func serveAPI(ctx context.Context, listen string, api *controller.Server, stateDesc string) error {
+	srv := &http.Server{
+		Addr:              listen,
+		Handler:           api,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("arca-fabric controller listening on %s (state=%s)", *listen, *state)
+	log.Printf("arca-fabric controller listening on %s (%s)", listen, stateDesc)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+		return err
 	}
+	return nil
 }

@@ -20,24 +20,27 @@ FABRIC_TOKEN=dev-token bash scripts/scale-test.sh
 
 計測結果（2026-12-24）:
 
-| 指標 | ベースライン（テナント 10 / VPC 50 / Port 40） | 大規模（テナント 20 / VPC 100 / Port 80） |
-|---|---|---|
-| API 変更リクエスト数 | 164 | 314 |
-| API レイテンシ平均 | 11.2 ms | 12.6 ms |
-| API レイテンシ p50 | 11 ms | 12 ms |
-| API レイテンシ p95 | 15 ms | 17 ms |
-| API レイテンシ最大 | 22 ms | 56 ms |
-| 収束時間（最終変更から全 3 ノードが `in sync` になるまで） | 4.572 秒 | 6.060 秒 |
-| テナント間分離 | OK | OK |
+| 指標 | ベースライン（テナント 10 / VPC 50 / Port 40） | 大規模（テナント 20 / VPC 100 / Port 80） | 最大規模（テナント 50 / VPC 250 / Port 120） |
+|---|---|---|---|
+| API 変更リクエスト数 | 164 | 314 | 684 |
+| API レイテンシ平均 | 11.2 ms | 12.6 ms | 15.0 ms |
+| API レイテンシ p50 | 11 ms | 12 ms | 14 ms |
+| API レイテンシ p95 | 15 ms | 17 ms | 24 ms |
+| API レイテンシ最大 | 22 ms | 56 ms | 52 ms |
+| 収束時間（最終変更から全 3 ノードが `in sync` になるまで） | 4.572 秒 | 6.060 秒 | 9.215 秒 |
+| テナント間分離 | OK | OK | OK |
 
-大規模実行コマンド:
+最大規模の実行コマンド（PostgreSQL バックエンドと VIP 経由）:
 
 ```bash
-FABRIC_TOKEN=dev-token SCALE_TENANTS=20 SCALE_VPCS_PER_TENANT=5 SCALE_PORTS=80 \
+FABRIC_TOKEN=dev-token FABRIC_SERVER=http://192.168.1.250:8080 \
+  SCALE_TENANTS=50 SCALE_VPCS_PER_TENANT=5 SCALE_PORTS=120 \
   bash scripts/scale-test.sh
 ```
 
-収束時間には node1/node2 の VPP TAP と、重複 CIDR の 2 VPC にまたがる netns エンドポイント 5 個の作成が含まれます。コントローラは変更ごとに state ファイルを fsync するため、API レイテンシにはその永続化コストも含まれます。
+収束時間には node1/node2 の VPP TAP と、重複 CIDR の 2 VPC にまたがる netns エンドポイント 5 個の作成が含まれます。最大規模の実行では PostgreSQL 永続化を使用したため、API レイテンシにはデータベーストランザクションのコストも含まれます。
+
+注意: 120 Port の最大規模実行のクリーンアップ時、多数の TAP／ブリッジドメインを急速に削除したことで VPP 26.10 の `l2output_node_fn` がクラッシュしました。systemd が VPP を再起動し、エージェントが残りの状態へ再同期しました。このチャーンを減らすインクリメンタルなエージェント再同期は今後の課題です。
 
 ## ローリング再起動・障害復旧試験
 
@@ -61,13 +64,15 @@ node1/node2 に `netns` エンドポイントを 2 つ作成し、Fabric VXLAN �
 | コントローラ再起動時の最大応答間隔 | 0.104 秒 | 0.112 秒 |
 | 再起動前のスループット | 47.9 Mbit/s | 75.7 Mbit/s |
 
+etcd リーダー選出と keepalived VIP を組み合わせた HA コントローラ再起動／フェイルオーバー（2026-12-24）: リーダーコントローラのユニットを再起動すると、VIP 経由の `/healthz` が **3.358 秒**で復旧し、ping ロスは **0.0%**、最大応答間隔は 0.104 秒でした。同じ実行でのエージェント再起動は 1.322 秒、ロス 30.2%、最大応答間隔 1.784 秒でした。
+
 スループットは Fabric VXLAN 上の単一 TCP ストリームを Python 標準ライブラリのプローブで計測した値で、CPU スケジューリングや送信時間により変動します。
 
 考察:
 
-- エージェント再起動時はノードの目標状態を全体再適用するため、管理対象 VPP オブジェクトを一時的に再構築し、短時間の通信断が発生します（ベースライン約 2 秒、Port 40 追加時約 3 秒）。
-- コントローラ再起動中もエージェントは最後の適用状態を維持するため、既存の転送は中断されません。
-- コントローラの再起動復旧は高速（約 0.1 秒）です。ウォームスタンバイは利用可能ですが（後述）、合意形成／フェンシング層はまだありません。
+- エージェント再起動時はノードの目標状態を全体再適用するため、管理対象 VPP オブジェクトを一時的に再構築し、短時間の通信断が発生します（このラボでは約 1〜3 秒）。
+- コントローラの再起動／フェイルオーバー中もエージェントは最後の適用状態を維持するため、既存の転送は中断されません。
+- コントローラの再起動復旧は高速です（単一インスタンス約 0.1 秒、etcd 選出＋VIP フェイルオーバーで約 3.4 秒）。
 
 ## コントローラのウォームスタンバイ
 
@@ -102,7 +107,63 @@ fabric-controller \
 - router-agent と CNI のフェイルオーバー経路はユニットテスト（`TestFetchDesiredFailsOverControllers`、`TestAPIClientFailsOverControllers`、`TestClientFailsOverControllers`）で検証しています。
 - `--fence-command` によるフェンシングを検証しました。失敗するコマンド（`exit 7`）では昇格せず API ポートも閉じたままで、成功するコマンド（`touch /tmp/fence-ok`）は昇格前に実行され、その後 `/healthz` と `/v1/state` を提供しました。
 
-注意: これはウォームスタンバイであり、コンセンサスクラスタではありません。クライアントにはコントローラ一覧（または VIP・ロードバランサ・DNS）が必要です。またスプリットブレイン防止は、昇格前に実行される運用側指定の `--fence-command` の成功に依存します。
+注意: ウォームスタンバイモードはコンセンサスクラスタではありません。クライアントにはコントローラ一覧（または VIP・ロードバランサ・DNS）が必要です。またスプリットブレイン防止は、昇格前に実行される運用側指定の `--fence-command` の成功に依存します。
+
+## PostgreSQL 状態バックエンド
+
+`--database` を指定すると、JSON ファイルの代わりに PostgreSQL へ状態を保存します。
+
+```bash
+fabric-controller \
+  --listen 0.0.0.0:8080 \
+  --database "postgres://fabric:fabric@192.168.1.40:5432/arca_fabric?sslmode=disable" \
+  --audit /var/lib/arca-fabric-etcd/audit.log \
+  --token "$FABRIC_TOKEN"
+```
+
+- `arca_fabric_state`（id=1、revision、JSONB data）と `arca_fabric_state_backup`（直前リビジョンの JSONB）を自動作成します。
+- `--import-state <state.json>` で既存のファイル状態を起動時にデータベースへ移行できます。
+- 変更ごとに直前状態をバックアップ行へ保存し、新しい JSONB 状態を 1 トランザクションで upsert します。
+- リーダー就任時に `Store.Reload` で PostgreSQL から最新状態を再読み込みするため、新リーダーは最新のコミット済み状態を参照します。
+- メイン行の JSON が不正な場合は起動時にバックアップ行を読み込み、`warning: primary state was invalid; recovered from backup` を記録してメイン行を書き戻します。
+
+ラボ検証（2026-12-24）:
+
+- 既存のファイル状態（リビジョン 1852、テナント 3）を node3 の PostgreSQL へインポートし、コントローラ経由で提供しました。
+- node1 リーダーでテナント `db-persist-test` を作成（リビジョン 1853）し、node1 を停止すると、新リーダー node2 が PostgreSQL から同テナントを提供しました。削除も成功しました（`204`）。
+- 別データベースの復旧試験で `t1`／`t2` を作成し、SQL でメイン JSONB 行を破損させて再起動すると、`arca_fabric_state_backup` から `t1`（リビジョン 2）を復旧し、復旧警告をログ出力しました。
+
+## etcd リーダー選出
+
+`--etcd-endpoints` を指定すると、etcd ベースのリーダー選出でアクティブ／アクティブのコントローラ候補を起動できます。
+
+```bash
+fabric-controller \
+  --listen 0.0.0.0:8080 \
+  --database "postgres://fabric:fabric@192.168.1.40:5432/arca_fabric?sslmode=disable" \
+  --etcd-endpoints http://192.168.1.37:2379,http://192.168.1.38:2379,http://192.168.1.40:2379 \
+  --etcd-election-prefix /arca-fabric/controller \
+  --etcd-lease-ttl 5 \
+  --audit /var/lib/arca-fabric-etcd/audit.log \
+  --token "$FABRIC_TOKEN"
+```
+
+- コントローラはリース TTL 付きの etcd concurrency election に参加します。
+- 選出されたリーダーのみが API ポートをリッスンしてリクエストを処理し、他の候補は選出待ちになります。
+- リーダーシップを失うと（プロセス停止やリース期限切れ）、リーダーは API リスナーを停止して選出へ再参加し、別の候補が選出されて PostgreSQL から状態を再読み込みしてから提供を開始します。
+- 全候補で状態を共有するため、PostgreSQL バックエンドと併用します。
+
+ラボ検証（2026-12-24）: node1/node2/node3 の 3 メンバー etcd クラスタが全エンドポイントで healthy でした。node1/node2 のコントローラが選出に参加し、最初は node1 がリーダーになりました。node1 のコントローラユニットを停止すると node2 がリーダーになり `/v1/state` と変更操作を提供しました。node2 を停止すると node1 へフェイルオーバーしました。
+
+## 自動 VIP フェイルオーバー（keepalived）
+
+`deploy/keepalived/` に node1/node2 用の keepalived 設定例とヘルスチェックスクリプト `check-fabric-controller.sh` があります。スクリプトは `http://127.0.0.1:8080/healthz` を確認し、ローカルコントローラが応答しない場合は keepalived が優先度を下げ、正常なコントローラを持つノードが VIP `192.168.1.250/24` を広告します。
+
+ラボ検証（2026-12-24）:
+
+- node1/node2/node3 のエージェントを `FABRIC_CONTROLLER=http://192.168.1.250:8080` に設定し、VIP 経由で `in sync` を報告しました。
+- node1 のリーダーコントローラを停止すると VIP が node2 へ移動し、VIP 経由の API が **4.598 秒**で復旧しました。node2 のリーダーを停止すると VIP が node1 へ **3.353 秒**で戻りました。
+- keepalived はローカルコントローラのヘルスを追跡するため、VIP の所有者は常に etcd で選出されたリーダーと一致し、VIP のみを指定したエージェントもフェイルオーバー中にアクティブなコントローラへ接続し続けました。
 
 ## 復旧手順
 
@@ -137,8 +198,9 @@ fabric-controller \
 
 ## 既知の制限
 
-- コントローラのウォームスタンバイとフェンシングコマンドフックは実装済みですが、合意形成／リーダー選出、自動 VIP はありません。スプリットブレイン防止は運用側指定のフェンスコマンドに依存します。
-- 状態の永続化は単一 JSON ファイルと直前リビジョンの `.bak` で、外部データベースはまだありません。
+- ウォームスタンバイ、etcd リーダー選出、keepalived VIP フェイルオーバーを実装済みです。etcd／keepalived 設定はラボ検証済みの例であり、パッケージ化されたインストーラではありません。
+- 状態の永続化は PostgreSQL（`--database`）と JSON ファイル＋`.bak` のフォールバックに対応しています。PostgreSQL では状態全体を 1 つの JSONB 行として保存します（正規化テーブルではありません）。
+- 多数 Port の急速な一括削除（120 Port スケール試験のクリーンアップ）で VPP 26.10 の `l2output_node_fn` がクラッシュしました。VPP は自動再起動し、エージェントは再同期しました。インクリメンタルなエージェント再同期は今後の課題です。
 - 監査ログはサイズによるローテーションと年齢による削除（`-audit-retain`）に対応していますが、保持するローテートファイル数は固定です。
-- スケール計測は API 変更 314 件、VPC/Subnet 100、エンドポイント 85 の範囲です。さらに大規模な試験は今後必要です。
+- スケール計測は API 変更 684 件、VPC/Subnet 250、エンドポイント 125 の範囲です。さらに大規模な試験は今後必要です。
 - スループットは単一ストリームの Python TCP プローブであり、チューニング済みのマルチストリームベンチマークではありません。

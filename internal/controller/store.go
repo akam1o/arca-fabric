@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,16 +11,141 @@ import (
 	"sync"
 	"time"
 
+	_ "github.com/lib/pq"
+
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
 type Store struct {
 	mu    sync.RWMutex
 	path  string
+	db    *sql.DB
 	state *model.State
-	// RecoveredFromBackup is true when OpenStore restored the state from the
-	// previous-revision backup because the primary file was missing or invalid.
+	// RecoveredFromBackup is true when OpenStore/OpenPostgresStore restored the
+	// state from the previous-revision backup because the primary was invalid.
 	RecoveredFromBackup bool
+}
+
+// OpenPostgresStore opens the controller state from PostgreSQL. The state is
+// stored as a JSON document in arca_fabric_state and the previous revision is
+// kept in arca_fabric_state_backup for recovery.
+func OpenPostgresStore(dsn string) (*Store, error) {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS arca_fabric_state (
+			id INTEGER PRIMARY KEY,
+			revision BIGINT NOT NULL,
+			data JSONB NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
+		`CREATE TABLE IF NOT EXISTS arca_fabric_state_backup (
+			id INTEGER PRIMARY KEY,
+			data JSONB NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	s := &Store{db: db, state: model.NewState()}
+	st, recovered, err := loadPostgresState(db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.state = st
+	s.RecoveredFromBackup = recovered
+	if migrateV0_1(st) {
+		if err := s.persistDB(st); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	if recovered {
+		if err := s.persistDB(st); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func loadPostgresState(db *sql.DB) (*model.State, bool, error) {
+	var data []byte
+	err := db.QueryRow(`SELECT data FROM arca_fabric_state WHERE id = 1`).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.NewState(), false, nil
+	}
+	if err == nil {
+		st, parseErr := parseStateBytes(data)
+		if parseErr == nil {
+			if err := normalizeState(st); err != nil {
+				return nil, false, err
+			}
+			return st, false, nil
+		}
+		err = parseErr
+	}
+	// Main row is missing/corrupt: try the previous-revision backup row.
+	var backup []byte
+	if berr := db.QueryRow(`SELECT data FROM arca_fabric_state_backup WHERE id = 1`).Scan(&backup); berr != nil {
+		return nil, false, fmt.Errorf("load postgres state: %w (backup: %v)", err, berr)
+	}
+	st, perr := parseStateBytes(backup)
+	if perr != nil {
+		return nil, false, fmt.Errorf("load postgres backup state: %w", perr)
+	}
+	if err := normalizeState(st); err != nil {
+		return nil, false, err
+	}
+	return st, true, nil
+}
+
+// Reload refreshes the in-memory state from the backing store. It is called
+// when a controller becomes leader so it sees the latest shared database state.
+func (s *Store) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db != nil {
+		st, recovered, err := loadPostgresState(s.db)
+		if err != nil {
+			return err
+		}
+		s.state = st
+		if recovered {
+			s.RecoveredFromBackup = true
+			if err := s.persistDB(st); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if s.path == "" {
+		return nil
+	}
+	st, err := loadStateFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := normalizeState(st); err != nil {
+		return err
+	}
+	migrateV0_1(st)
+	s.state = st
+	return nil
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -64,6 +190,10 @@ func loadStateFile(path string) (*model.State, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseStateBytes(data)
+}
+
+func parseStateBytes(data []byte) (*model.State, error) {
 	var st model.State
 	if err := json.Unmarshal(data, &st); err != nil {
 		return nil, err
@@ -178,6 +308,21 @@ func (s *Store) Update(fn func(*model.State) error) error {
 	return nil
 }
 
+// ImportFile loads a JSON state file and replaces the store state with it.
+// It is used to migrate an existing file-backed state into PostgreSQL.
+func (s *Store) ImportFile(path string) error {
+	st, err := loadStateFile(path)
+	if err != nil {
+		return err
+	}
+	if err := normalizeState(st); err != nil {
+		return err
+	}
+	migrateV0_1(st)
+	_, err = s.ReplaceIfChanged(st)
+	return err
+}
+
 // ReplaceIfChanged atomically replaces the local state when it differs from st.
 // It is used by a standby follower to mirror a primary controller.
 func (s *Store) ReplaceIfChanged(st *model.State) (bool, error) {
@@ -235,6 +380,9 @@ func (s *Store) UpdateStatus(node string, status model.NodeStatus) error {
 }
 
 func (s *Store) persist(st *model.State) error {
+	if s.db != nil {
+		return s.persistDB(st)
+	}
 	if s.path == "" {
 		return nil
 	}
@@ -252,7 +400,34 @@ func (s *Store) persist(st *model.State) error {
 	return s.writeStateFile(st)
 }
 
+func (s *Store) persistDB(st *model.State) error {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO arca_fabric_state_backup (id, data, updated_at)
+		SELECT id, data, now() FROM arca_fabric_state WHERE id = 1
+		ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO arca_fabric_state (id, revision, data, updated_at)
+		VALUES (1, $1, $2, now())
+		ON CONFLICT (id) DO UPDATE SET revision = EXCLUDED.revision, data = EXCLUDED.data, updated_at = now()`,
+		st.Revision, data); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) writeStateFile(st *model.State) error {
+	if s.db != nil {
+		return s.persistDB(st)
+	}
 	if s.path == "" {
 		return nil
 	}

@@ -24,6 +24,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - `neutron/arca_ml2.py`: Neutron ML2 メカニズムドライバの軽量スケルトン。network/subnet/port の post-commit イベントを Fabric の Neutron 互換 API へ変換します。実コントローラに対してフェイクの Neutron コンテキストで直接検証済みです。
 - `scripts/netpol_to_fabric_sg.py`: Kubernetes NetworkPolicy の ipBlock／プロトコル／ポートルールを Fabric Security Group ルールへ変換します。未解決のセレクタ対向は黙って広げず警告します。
 - Port の Security Group 更新 API（`PUT /v1/ports/{id}`、`fabricctl port update <id> --sg ...`）により、NetworkPolicy コントローラが稼働中 Port のルールを変更できます。
+- `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。
 - `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
 
 - バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ

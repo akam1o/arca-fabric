@@ -266,6 +266,7 @@ Type 2 の MAC 広告も検証しました。エージェントがローカル P
 - Kubernetes NetworkPolicy の ingress／egress ルールを Fabric Security Group ルールへ変換する `scripts/netpol_to_fabric_sg.py` を追加しました。
 - サンプルポリシーで、`ipBlock` `10.0.0.0/16` の TCP/8080 ingress ルールが変換され、未解決の `podSelector` egress 対向は `0.0.0.0/0` へ拡大されず警告されることを確認しました。
 - `PUT /v1/ports/{id}` と `fabricctl port update <id> --sg ...` を追加し、NetworkPolicy コントローラが既存 Port の Security Group を更新できるようにしました。エージェントは次回ポーリングで ACL を再適用します。
+- `scripts/netpol_controller.py` を追加し、主 CNI の k3s クラスタでライブ検証しました。`app=target` を選択する Ingress デフォルト拒否ポリシーで `primary-pod-2` から `primary-pod` への ping がブロックされ、`ipBlock 10.40.0.0/16` を許可するよう変更して再実行すると ping が復旧しました（2/2 応答）。
 
 ## 補足
 

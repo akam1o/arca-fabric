@@ -24,6 +24,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 - `neutron/arca_ml2.py`: a dependency-light Neutron ML2 mechanism driver skeleton mapping network/subnet/port post-commit events to the Fabric Neutron-compatible API; verified directly with fake Neutron contexts against the live controller.
 - `scripts/netpol_to_fabric_sg.py`: translates Kubernetes NetworkPolicy ipBlock/protocol/port rules into Fabric security-group rules; unresolved selector peers are reported instead of being widened silently.
 - Port security-group updates (`PUT /v1/ports/{id}`, `fabricctl port update <id> --sg ...`) allow a NetworkPolicy controller to change rules on live ports.
+- `scripts/netpol_controller.py`: polls Kubernetes NetworkPolicies and Pods via kubectl, maps Pod IPs to Fabric ports, translates selected policies (including pod/namespace selectors resolved to pod `/32`s) into per-port Fabric security groups, and updates live ports.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.

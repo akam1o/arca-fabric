@@ -68,6 +68,8 @@ HA controller restart/failover with etcd leader election and keepalived VIP (202
 
 After incremental agent reconciliation, restarting node2's agent during continuous ping took **0.481 s** to report `in sync` with **0.0%** ping loss (max gap 0.112 s), and an etcd leader controller restart/failover recovered through the VIP in **4.242 s** with **0.0%** ping loss. The previous teardown/recreate behavior caused ~34% loss during agent restart.
 
+With 80 extra kvm TAPs in the same broadcast domain and active traffic (after avoiding redundant L2 bridge/loopback CLI calls on already-configured objects): throughput **99.3 Mbit/s**, agent restart **0.172 s / 0.0% loss**, controller restart/failover **3.477 s / 1.2% loss** (1 ping), and no VPP crash during the run or cleanup.
+
 Throughput is a single TCP stream over Fabric VXLAN measured by the Python stdlib probe; values vary with CPU scheduling and stream duration.
 
 Interpretation:
@@ -205,7 +207,7 @@ Lab verification (2026-12-24):
 
 - Warm standby, etcd leader election, and keepalived VIP failover are implemented; the etcd/keepalived configs are lab-verified examples rather than a packaged installer.
 - State persistence supports PostgreSQL (`--database`) and the JSON file + `.bak` fallback. PostgreSQL stores the whole state as one JSONB row (not normalized tables).
-- Incremental agent reconciliation is implemented (120-port convergence 2.558 s, agent restart 0% loss). A VPP 26.10 crash was still observed once when 80 extra TAPs shared the same broadcast domain with active TCP/ICMP traffic (`ip4_sas_by_sw_if_index`); systemd restarted VPP and the agents reconciled. Further VPP port-density testing is a follow-up.
+- Incremental agent reconciliation is implemented (120-port convergence 2.558 s, agent restart 0% loss). Avoiding redundant L2 bridge/loopback CLI calls on existing objects removed the observed VPP 26.10 high-fanout crashes in an 80-extra-TAP run; continued high-density testing is recommended.
 - Audit log rotates by size and prunes entries by age (`-audit-retain`); it keeps a fixed number of rotated files.
-- Scale numbers cover up to 684 API mutations, 250 VPCs/subnets, and 125 endpoints; still larger-scale and high-fanout traffic testing is needed.
+- Scale numbers cover up to 684 API mutations, 250 VPCs/subnets, and 125 endpoints; still larger-scale testing is needed.
 - Throughput is a single-stream Python TCP probe, not a tuned multi-stream benchmark.

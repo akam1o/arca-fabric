@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/akam1o/arca-fabric/internal/model"
 )
@@ -333,7 +334,6 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 		vni := strconv.Itoa(s.VNI)
 		name := "loop" + vni
 		if haveIf[name] {
-			a.vppIgnore(ctx, "set", "interface", "state", name, "up")
 			continue
 		}
 		out, err := a.vpp(ctx, "create", "loopback", "interface", "mac", s.GatewayMAC, "instance", vni)
@@ -415,11 +415,8 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 		}
 		vppTap := fmt.Sprintf("tap%d", p.TapID)
 		if haveIf[vppTap] {
-			_, _ = a.vpp(ctx, "set", "interface", "mtu", strconv.Itoa(p.MTU), vppTap)
-			_, _ = a.vpp(ctx, "set", "interface", "state", vppTap, "up")
-			if _, err := a.vpp(ctx, "set", "interface", "l2", "bridge", vppTap, vniStr); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already") {
-				return err
-			}
+			// Existing TAPs are already configured (ports are immutable apart
+			// from security groups); avoid repeated L2 bridge re-attachment.
 		} else {
 			args := []string{"create", "tap", "id", strconv.Itoa(p.TapID)}
 			if p.BindingType == "netns" {
@@ -600,6 +597,10 @@ func (a *Agent) ensureUnderlay(ctx context.Context, u model.UnderlayDesired, loc
 	}
 	if _, err := a.vpp(ctx, "set", "interface", "state", hostIf, "up"); err != nil {
 		return err
+	}
+	addrOut, _ := a.vpp(ctx, "show", "interface", "address")
+	if strings.Contains(addrOut, hostIf) && strings.Contains(addrOut, u.Address) {
+		return nil
 	}
 	a.vppIgnore(ctx, "set", "interface", "mtu", "1500", hostIf)
 	a.vppIgnore(ctx, "set", "interface", "ip", "address", hostIf, u.Address)
@@ -808,20 +809,26 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, d *model.NodeDesire
 		if m := tapNameRE.FindStringSubmatch(fields[0]); m != nil {
 			id, _ := strconv.Atoi(m[1])
 			if id >= model.FirstTapID && !desiredTap[fields[0]] {
+				a.vppIgnore(ctx, "set", "interface", "state", fields[0], "down")
 				a.vppIgnore(ctx, "delete", "tap", fields[0])
+				time.Sleep(5 * time.Millisecond)
 			}
 			continue
 		}
 		if m := loopNameRE.FindStringSubmatch(fields[0]); m != nil {
 			id, _ := strconv.Atoi(m[1])
 			if id >= model.FirstVNI && !desiredLoop[fields[0]] {
+				a.vppIgnore(ctx, "set", "interface", "state", fields[0], "down")
 				a.vppIgnore(ctx, "delete", "loopback", "interface", "intfc", fields[0])
+				time.Sleep(5 * time.Millisecond)
 			}
 			continue
 		}
 		if vhostIfRE.MatchString(fields[0]) {
 			if sock, ok := vhostByIface[fields[0]]; ok && !desiredVhostSocket[sock] {
+				a.vppIgnore(ctx, "set", "interface", "state", fields[0], "down")
 				a.vppIgnore(ctx, "delete", "vhost-user", fields[0])
+				time.Sleep(5 * time.Millisecond)
 			}
 		}
 	}
@@ -848,6 +855,7 @@ func (a *Agent) cleanup(ctx context.Context, localIP string, d *model.NodeDesire
 			continue
 		}
 		a.vppIgnore(ctx, "create", "bridge-domain", m[1], "del")
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	a.vppIgnore(ctx, "clear", "acl-plugin", "sessions")

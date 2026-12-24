@@ -17,10 +17,13 @@ import (
 
 func main() {
 	var (
-		listen = flag.String("listen", "0.0.0.0:8080", "HTTP listen address")
-		state  = flag.String("state", "/var/lib/arca-fabric/state.json", "persistent state file (empty for memory)")
-		audit  = flag.String("audit", "", "audit log file (default: audit.log next to the state file)")
-		token  = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
+		listen          = flag.String("listen", "0.0.0.0:8080", "HTTP listen address")
+		state           = flag.String("state", "/var/lib/arca-fabric/state.json", "persistent state file (empty for memory)")
+		audit           = flag.String("audit", "", "audit log file (default: audit.log next to the state file)")
+		token           = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
+		follow          = flag.String("follow", "", "primary controller URL to mirror as a warm standby (empty for active mode)")
+		followInterval  = flag.Duration("follow-interval", time.Second, "standby state poll interval")
+		failoverTimeout = flag.Duration("failover-timeout", 5*time.Second, "promote standby after primary is unreachable for this long (0 disables automatic promotion)")
 	)
 	flag.Parse()
 
@@ -52,6 +55,18 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if *follow != "" {
+		follower := controller.NewFollower(*follow, *token, store, *followInterval)
+		follower.Logf = log.Printf
+		log.Printf("arca-fabric controller standby: following %s (state=%s, failover-timeout=%s)", *follow, *state, *failoverTimeout)
+		if err := follower.Wait(ctx, *failoverTimeout); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			log.Fatalf("standby: %v", err)
+		}
+		log.Printf("arca-fabric controller promoted from standby (state revision synced)")
+	}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

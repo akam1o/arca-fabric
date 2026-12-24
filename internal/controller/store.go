@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -175,6 +176,39 @@ func (s *Store) Update(fn func(*model.State) error) error {
 	}
 	s.state = clone
 	return nil
+}
+
+// ReplaceIfChanged atomically replaces the local state when it differs from st.
+// It is used by a standby follower to mirror a primary controller.
+func (s *Store) ReplaceIfChanged(st *model.State) (bool, error) {
+	if st.SchemaVersion != 1 {
+		return false, fmt.Errorf("unsupported state schema %d", st.SchemaVersion)
+	}
+	clone, err := cloneState(st)
+	if err != nil {
+		return false, err
+	}
+	if err := normalizeState(clone); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := json.Marshal(s.state)
+	if err != nil {
+		return false, err
+	}
+	next, err := json.Marshal(clone)
+	if err != nil {
+		return false, err
+	}
+	if bytes.Equal(cur, next) {
+		return false, nil
+	}
+	if err := s.persist(clone); err != nil {
+		return false, err
+	}
+	s.state = clone
+	return true, nil
 }
 
 // UpdateStatus records agent health without advancing the desired-state revision.

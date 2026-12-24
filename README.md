@@ -32,6 +32,7 @@ See [v0.7.0 release notes](docs/release-v0.7.0.md) for the full scope and known 
 - IPAM and security-group ownership for standalone Fabric, Multus, primary-CNI k3s, and Neutron configurations is documented in [docs/lab.md](docs/lab.md).
 - v1.0 operations foundations: append-only mutation audit log (`GET /v1/audit`), Prometheus metrics (`GET /metrics`), and previous-revision state backup/recovery (`state.json.bak`).
 - v1.0 lab scale/recovery harness: `scripts/scale-test.sh` and `scripts/upgrade-test.sh` with measured API latency, convergence, cross-tenant isolation, throughput, packet loss, and restart durations in [docs/scale.md](docs/scale.md).
+- v1.0 controller warm standby: `fabric-controller --follow <primary-url> --failover-timeout <duration>` mirrors primary state and promotes itself when the primary is unreachable; verified failover and mutation on the promoted standby.
 - Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
 
 - Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.

@@ -57,6 +57,30 @@ Interpretation:
 - Restarting the controller does not interrupt established forwarding; agents keep the last applied state while the controller is down.
 - Controller recovery after restart is fast (~0.1 s), but the controller is still a single instance (no HA yet).
 
+## Controller warm standby
+
+The controller can run as a warm standby that polls the primary's full state (`/v1/state`) and mirrors it to a local state file:
+
+```bash
+fabric-controller \
+  --listen 0.0.0.0:8080 \
+  --state /var/lib/arca-fabric/state.json \
+  --token "$FABRIC_TOKEN" \
+  --follow http://192.168.1.37:8080 \
+  --follow-interval 1s \
+  --failover-timeout 5s
+```
+
+While following, the standby does not listen on the API port. If the primary is unreachable for at least `--failover-timeout`, the standby promotes itself, starts serving the API from its local state, and logs `promoted from standby`. Use `--failover-timeout 0` for a warm standby that never auto-promotes (promote manually by restarting without `--follow`).
+
+Lab verification (2026-12-24):
+
+- Standby on node2 followed the primary on node1, synchronized state revision 1132 (3 tenants, 3 VPCs), and did not listen on port 8080 while the primary was healthy.
+- Stopping the primary controller on node1 caused the standby to log `standby sync failed` and promote after the 3 s failover timeout; node2:8080 served `/healthz`, `/v1/state` (revision 1132), and `/v1/tenants`.
+- A tenant create/delete on the promoted controller succeeded (`201`/`204`, revision 1134). The promoted state was copied back to node1 and the original controller restarted at revision 1134.
+
+Caveat: this is a warm standby, not a full consensus cluster. Clients/agents must reach the active controller through a VIP/load balancer/DNS, and split-brain prevention requires operator fencing or stopping the old primary before promotion.
+
 ## Recovery procedures
 
 ### Corrupt or missing controller state
@@ -91,7 +115,7 @@ Interpretation:
 
 ## Known limitations
 
-- Single controller instance; controller HA / leader election is not implemented yet.
+- Controller warm standby is implemented, but there is no consensus/leader election, automatic VIP, or fencing; split-brain prevention is an operator responsibility.
 - State persistence is a single JSON file plus previous-revision `.bak`; no external database yet.
 - Audit log has no rotation/retention policy yet.
 - Scale numbers cover 164 API mutations and 45 newly created endpoints; larger-scale testing is still needed.

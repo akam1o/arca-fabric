@@ -85,6 +85,12 @@ fabric-controller \
 
 While following, the standby does not listen on the API port. If the primary is unreachable for at least `--failover-timeout`, the standby promotes itself, starts serving the API from its local state, and logs `promoted from standby`. Use `--failover-timeout 0` for a warm standby that never auto-promotes (promote manually by restarting without `--follow`).
 
+Add `--fence-command "<shell command>"` to run a fencing step before promotion (for example stopping the old primary over SSH or cutting its power via IPMI). The standby promotes only when the command exits 0; if it fails, the standby logs `fence command failed (not promoting)` and exits instead of starting a second active controller.
+
+```bash
+--fence-command "ssh -o BatchMode=yes old-primary 'sudo systemctl stop arca-fabric-controller'"
+```
+
 Clients (`fabric-agent`, `fabric-router-agent`, and `fabric-cni`) accept a comma-separated controller list (for example `--controller http://node1:8080,http://node2:8080` or `"controller": "http://node1:8080,http://node2:8080"`). They try the active controller first and fail over to the next URL on error, staying on the last working endpoint until it fails.
 
 Lab verification (2026-12-24):
@@ -94,8 +100,9 @@ Lab verification (2026-12-24):
 - A tenant create/delete on the promoted controller succeeded (`201`/`204`, revision 1134). The promoted state was copied back to node1 and the original controller restarted at revision 1134.
 - Agents on node1/node2/node3 configured with `FABRIC_CONTROLLER=http://192.168.1.37:8080,http://192.168.1.38:8080` logged `controller failover: switched to http://192.168.1.38:8080` and reported `in sync` to the promoted standby. After stopping the standby and restarting node1, the agents automatically switched back to `http://192.168.1.37:8080`.
 - Router-agent and CNI failover paths are covered by unit tests (`TestFetchDesiredFailsOverControllers`, `TestAPIClientFailsOverControllers`, `TestClientFailsOverControllers`).
+- Fencing was verified with `--fence-command`: a failing command (`exit 7`) prevented promotion and left the API port closed; a succeeding command (`touch /tmp/fence-ok`) ran before the standby promoted and served `/healthz` and `/v1/state`.
 
-Caveat: this is a warm standby, not a full consensus cluster. Clients need the controller list (or a VIP/load balancer/DNS), and split-brain prevention requires operator fencing or stopping the old primary before promotion.
+Caveat: this is a warm standby, not a full consensus cluster. Clients need the controller list (or a VIP/load balancer/DNS), and split-brain prevention depends on the operator-provided `--fence-command` succeeding before promotion.
 
 ## Recovery procedures
 
@@ -127,12 +134,12 @@ Caveat: this is a warm standby, not a full consensus cluster. Clients need the c
 
 - Metrics: `curl -s http://127.0.0.1:8080/metrics`
 - Audit log: `curl -s -H "Authorization: Bearer $FABRIC_TOKEN" 'http://127.0.0.1:8080/v1/audit?limit=20'`
-- Audit file: `/var/lib/arca-fabric/audit.log` (JSONL, mutation calls only; node status heartbeats excluded). Rotation is controlled by `-audit-max-bytes` (default 10 MiB) and `-audit-max-files` (default 5); rotated files are named `audit.log.1` … `audit.log.N`. The in-memory `/v1/audit` tail keeps the most recent 1000 entries.
+- Audit file: `/var/lib/arca-fabric/audit.log` (JSONL, mutation calls only; node status heartbeats excluded). Rotation is controlled by `-audit-max-bytes` (default 10 MiB) and `-audit-max-files` (default 5); rotated files are named `audit.log.1` … `audit.log.N`. Time-based retention is controlled by `-audit-retain` (default 7 days, 0 disables) and prunes old entries on startup and hourly. The in-memory `/v1/audit` tail keeps the most recent 1000 entries.
 
 ## Known limitations
 
-- Controller warm standby is implemented, but there is no consensus/leader election, automatic VIP, or fencing; split-brain prevention is an operator responsibility.
+- Controller warm standby and a fencing-command hook are implemented, but there is no consensus/leader election or automatic VIP; split-brain prevention depends on the operator-provided fence command.
 - State persistence is a single JSON file plus previous-revision `.bak`; no external database yet.
-- Audit log rotates by size and keeps a fixed number of files; there is no time-based retention policy yet.
+- Audit log rotates by size and prunes entries by age (`-audit-retain`); it keeps a fixed number of rotated files.
 - Scale numbers cover up to 314 API mutations, 100 VPCs/subnets, and 85 endpoints; still larger-scale testing is needed.
 - Throughput is a single-stream Python TCP probe, not a tuned multi-stream benchmark.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akam1o/arca-fabric/internal/model"
 )
@@ -44,6 +45,39 @@ func TestAuditLogRotation(t *testing.T) {
 	}
 	if got := len(reloaded.Tail(100)); got == 0 || got >= 20 {
 		t.Fatalf("reloaded current audit entries = %d, want between 1 and 19", got)
+	}
+}
+
+func TestAuditLogRetentionPrunesOldEntries(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	audit, err := OpenAuditLogWithRetention(path, 1<<20, 2, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	audit.Record(AuditEntry{Time: now.Add(-2 * time.Hour), Method: http.MethodPost, Path: "/old", Status: http.StatusCreated})
+	audit.Record(AuditEntry{Time: now.Add(-10 * time.Minute), Method: http.MethodPost, Path: "/new", Status: http.StatusCreated})
+	if err := audit.Prune(now); err != nil {
+		t.Fatal(err)
+	}
+	tail := audit.Tail(10)
+	if len(tail) != 1 || tail[0].Path != "/new" {
+		t.Fatalf("in-memory tail after prune = %+v", tail)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "/old") || !strings.Contains(string(data), "/new") {
+		t.Fatalf("unexpected audit file after prune: %s", data)
+	}
+	reloaded, err := OpenAuditLogWithRetention(path, 1<<20, 2, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Tail(10); len(got) != 1 || got[0].Path != "/new" {
+		t.Fatalf("reloaded tail after prune = %+v", got)
 	}
 }
 

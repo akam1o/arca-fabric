@@ -14,6 +14,7 @@ const (
 	auditMemoryLimit     = 1000
 	defaultAuditMaxBytes = 10 << 20
 	defaultAuditMaxFiles = 5
+	defaultAuditRetain   = 7 * 24 * time.Hour
 )
 
 type AuditEntry struct {
@@ -31,15 +32,20 @@ type AuditLog struct {
 	entries  []AuditEntry
 	maxBytes int64
 	maxFiles int
+	retain   time.Duration
 	size     int64
 }
 
 func OpenAuditLog(path string) (*AuditLog, error) {
-	return OpenAuditLogOptions(path, defaultAuditMaxBytes, defaultAuditMaxFiles)
+	return OpenAuditLogWithRetention(path, defaultAuditMaxBytes, defaultAuditMaxFiles, defaultAuditRetain)
 }
 
 func OpenAuditLogOptions(path string, maxBytes int64, maxFiles int) (*AuditLog, error) {
-	a := &AuditLog{path: path, maxBytes: maxBytes, maxFiles: maxFiles}
+	return OpenAuditLogWithRetention(path, maxBytes, maxFiles, 0)
+}
+
+func OpenAuditLogWithRetention(path string, maxBytes int64, maxFiles int, retain time.Duration) (*AuditLog, error) {
+	a := &AuditLog{path: path, maxBytes: maxBytes, maxFiles: maxFiles, retain: retain}
 	if path == "" {
 		return a, nil
 	}
@@ -66,7 +72,111 @@ func OpenAuditLogOptions(path string, maxBytes int64, maxFiles int) (*AuditLog, 
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
+	if retain > 0 {
+		_ = a.Prune(time.Now().UTC())
+	}
 	return a, nil
+}
+
+// Prune removes audit entries older than the configured retention duration
+// from the current file, rotated files, and the in-memory tail.
+func (a *AuditLog) Prune(now time.Time) error {
+	if a == nil || a.retain <= 0 {
+		return nil
+	}
+	cutoff := now.Add(-a.retain)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	kept := a.entries[:0]
+	for _, entry := range a.entries {
+		if entry.Time.IsZero() || !entry.Time.Before(cutoff) {
+			kept = append(kept, entry)
+		}
+	}
+	a.entries = kept
+	if a.path == "" {
+		return nil
+	}
+	names := []string{a.path}
+	for i := 1; i <= a.maxFiles; i++ {
+		names = append(names, fmt.Sprintf("%s.%d", a.path, i))
+	}
+	for _, name := range names {
+		data, err := os.ReadFile(name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var out []byte
+		for _, line := range splitLines(data) {
+			var entry AuditEntry
+			if json.Unmarshal(line, &entry) != nil {
+				continue
+			}
+			if entry.Time.IsZero() || !entry.Time.Before(cutoff) {
+				out = append(out, line...)
+				out = append(out, '\n')
+			}
+		}
+		if name != a.path && len(out) == 0 {
+			_ = os.Remove(name)
+			continue
+		}
+		if len(out) == 0 {
+			_ = os.Remove(name)
+			if name == a.path {
+				a.size = 0
+			}
+			continue
+		}
+		if err := writeAuditFile(name, out); err != nil {
+			return err
+		}
+		if name == a.path {
+			a.size = int64(len(out))
+		}
+	}
+	return nil
+}
+
+func splitLines(data []byte) [][]byte {
+	var lines [][]byte
+	start := 0
+	for i, b := range data {
+		if b == '\n' {
+			if i > start {
+				lines = append(lines, data[start:i])
+			}
+			start = i + 1
+		}
+	}
+	if start < len(data) {
+		lines = append(lines, data[start:])
+	}
+	return lines
+}
+
+func writeAuditFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".audit-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 func (a *AuditLog) Record(entry AuditEntry) {

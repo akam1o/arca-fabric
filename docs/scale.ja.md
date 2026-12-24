@@ -85,6 +85,12 @@ fabric-controller \
 
 フォロー中、スタンバイは API ポートをリッスンしません。プライマリへ `--failover-timeout` 以上到達できない場合、スタンバイは自動昇格してローカル状態で API を提供し、`promoted from standby` をログ出力します。自動昇格させないウォームスタンバイにする場合は `--failover-timeout 0` を指定し、`--follow` なしで再起動して手動昇格します。
 
+`--fence-command "<shell command>"` を指定すると、昇格前にフェンシング処理を実行できます（例: SSH で旧プライマリのコントローラを停止、IPMI で電源切断）。コマンドが終了コード 0 の場合のみ昇格し、失敗した場合は `fence command failed (not promoting)` を記録して終了し、二重アクティブを避けます。
+
+```bash
+--fence-command "ssh -o BatchMode=yes old-primary 'sudo systemctl stop arca-fabric-controller'"
+```
+
 クライアント（`fabric-agent`、`fabric-router-agent`、`fabric-cni`）はカンマ区切りのコントローラ一覧を受け付けます（例: `--controller http://node1:8080,http://node2:8080`、`"controller": "http://node1:8080,http://node2:8080"`）。現在のアクティブなコントローラを優先し、エラー時に次の URL へフェイルオーバーし、成功したエンドポイントを障害発生まで使い続けます。
 
 ラボ検証（2026-12-24）:
@@ -94,8 +100,9 @@ fabric-controller \
 - 昇格したコントローラでテナント作成・削除が成功しました（`201`／`204`、リビジョン 1134）。昇格後の状態を node1 へコピーし、元のコントローラをリビジョン 1134 で再起動しました。
 - node1/node2/node3 のエージェントを `FABRIC_CONTROLLER=http://192.168.1.37:8080,http://192.168.1.38:8080` で設定すると、`controller failover: switched to http://192.168.1.38:8080` を記録して昇格したスタンバイへ `in sync` を報告しました。スタンバイを停止して node1 を再起動すると、エージェントは自動的に `http://192.168.1.37:8080` へ戻りました。
 - router-agent と CNI のフェイルオーバー経路はユニットテスト（`TestFetchDesiredFailsOverControllers`、`TestAPIClientFailsOverControllers`、`TestClientFailsOverControllers`）で検証しています。
+- `--fence-command` によるフェンシングを検証しました。失敗するコマンド（`exit 7`）では昇格せず API ポートも閉じたままで、成功するコマンド（`touch /tmp/fence-ok`）は昇格前に実行され、その後 `/healthz` と `/v1/state` を提供しました。
 
-注意: これはウォームスタンバイであり、コンセンサスクラスタではありません。クライアントにはコントローラ一覧（または VIP・ロードバランサ・DNS）が必要です。またスプリットブレイン防止には、昇格前に旧プライマリを停止するか、運用側でのフェンシングが必要です。
+注意: これはウォームスタンバイであり、コンセンサスクラスタではありません。クライアントにはコントローラ一覧（または VIP・ロードバランサ・DNS）が必要です。またスプリットブレイン防止は、昇格前に実行される運用側指定の `--fence-command` の成功に依存します。
 
 ## 復旧手順
 
@@ -126,12 +133,12 @@ fabric-controller \
 
 - メトリクス: `curl -s http://127.0.0.1:8080/metrics`
 - 監査ログ API: `curl -s -H "Authorization: Bearer $FABRIC_TOKEN" 'http://127.0.0.1:8080/v1/audit?limit=20'`
-- 監査ログファイル: `/var/lib/arca-fabric/audit.log`（JSONL、変更系 API のみ。ノード status ハートビートは除外）。ローテーションは `-audit-max-bytes`（既定 10 MiB）と `-audit-max-files`（既定 5）で制御し、ローテートファイルは `audit.log.1` … `audit.log.N` です。`/v1/audit` のメモリ内テイルは直近 1000 件を保持します。
+- 監査ログファイル: `/var/lib/arca-fabric/audit.log`（JSONL、変更系 API のみ。ノード status ハートビートは除外）。ローテーションは `-audit-max-bytes`（既定 10 MiB）と `-audit-max-files`（既定 5）で制御し、ローテートファイルは `audit.log.1` … `audit.log.N` です。時間ベースの保持は `-audit-retain`（既定 7 日、0 で無効）で制御し、起動時と 1 時間ごとに古いエントリを削除します。`/v1/audit` のメモリ内テイルは直近 1000 件を保持します。
 
 ## 既知の制限
 
-- コントローラのウォームスタンバイとクライアント側フェイルオーバーは実装済みですが、合意形成／リーダー選出、自動 VIP、フェンシングはありません。スプリットブレイン防止は運用側の責任です。
+- コントローラのウォームスタンバイとフェンシングコマンドフックは実装済みですが、合意形成／リーダー選出、自動 VIP はありません。スプリットブレイン防止は運用側指定のフェンスコマンドに依存します。
 - 状態の永続化は単一 JSON ファイルと直前リビジョンの `.bak` で、外部データベースはまだありません。
-- 監査ログはサイズによるローテーションと固定ファイル数保持のみで、時間ベースの保持ポリシーは未実装です。
+- 監査ログはサイズによるローテーションと年齢による削除（`-audit-retain`）に対応していますが、保持するローテートファイル数は固定です。
 - スケール計測は API 変更 314 件、VPC/Subnet 100、エンドポイント 85 の範囲です。さらに大規模な試験は今後必要です。
 - スループットは単一ストリームの Python TCP プローブであり、チューニング済みのマルチストリームベンチマークではありません。

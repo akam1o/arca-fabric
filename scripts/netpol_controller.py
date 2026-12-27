@@ -5,8 +5,10 @@ It reads NetworkPolicies and Pods from a Kubernetes cluster (via kubectl), maps
 each Pod IP to a Fabric Port, translates matching policies into Fabric security
 group rules, and updates the Port's security groups through the controller API.
 
-Only L3/L4 selectors supported by Fabric SGs are translated. Unsupported SCTP,
-named ports, or ipBlock except lists are reported and skipped.
+L3/L4 selectors supported by Fabric SGs are translated. SCTP, named ports
+(resolved from Pod container ports), and ipBlock except lists (expanded into
+multiple CIDRs) are supported. Anything that still cannot be expressed is
+reported and skipped rather than widened.
 """
 
 from __future__ import annotations
@@ -21,6 +23,37 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+
+def subtract_except(cidr: str, excepts: list[str], warnings: list[str]) -> list[str]:
+    try:
+        networks = [ipaddress.ip_network(cidr, strict=False)]
+    except ValueError as exc:
+        warnings.append(f"invalid ipBlock cidr {cidr!r}: {exc}")
+        return []
+    for raw in excepts or []:
+        try:
+            excluded = ipaddress.ip_network(raw, strict=False)
+        except ValueError as exc:
+            warnings.append(f"invalid ipBlock except {raw!r}: {exc}")
+            continue
+        remaining = []
+        for net in networks:
+            if net.version != excluded.version:
+                remaining.append(net)
+            elif excluded == net:
+                continue
+            elif excluded.subnet_of(net):
+                remaining.extend(net.address_exclude(excluded))
+            elif net.subnet_of(excluded):
+                continue
+            else:
+                warnings.append(f"ipBlock except {raw} does not overlap cleanly with {net}")
+                remaining.append(net)
+        networks = remaining
+    if not networks and (excepts or []):
+        warnings.append(f"ipBlock {cidr} with except {excepts} excludes all addresses")
+    return [str(net) for net in networks]
 
 
 class Client:
@@ -94,14 +127,9 @@ def policy_types(policy: dict) -> list[str]:
     return types
 
 
-def resolve_peer(peer: dict, policy_ns: str, pods: list[dict], namespaces: list[dict], warnings: list[str]) -> list[str]:
-    if not peer:
-        return ["0.0.0.0/0"]
-    if "ipBlock" in peer:
-        block = peer["ipBlock"]
-        if block.get("except"):
-            warnings.append(f"ipBlock except ignored for {block['cidr']}")
-        return [block["cidr"]]
+def peer_pods(peer: dict, policy_ns: str, pods: list[dict], namespaces: list[dict]) -> list[dict]:
+    if not peer or "ipBlock" in peer:
+        return []
     ns_sel = peer.get("namespaceSelector")
     pod_sel = peer.get("podSelector")
     selected_ns = {policy_ns}
@@ -111,13 +139,25 @@ def resolve_peer(peer: dict, policy_ns: str, pods: list[dict], namespaces: list[
             for n in namespaces
             if labels_match(ns_sel, (n.get("metadata") or {}).get("labels") or {})
         }
-    cidrs = []
+    matched = []
     for pod in pods:
         meta = pod.get("metadata") or {}
         if meta.get("namespace") not in selected_ns:
             continue
         if pod_sel is not None and not labels_match(pod_sel, meta.get("labels") or {}):
             continue
+        matched.append(pod)
+    return matched
+
+
+def resolve_peer(peer: dict, policy_ns: str, pods: list[dict], namespaces: list[dict], warnings: list[str]) -> list[str]:
+    if not peer:
+        return ["0.0.0.0/0"]
+    if "ipBlock" in peer:
+        block = peer["ipBlock"]
+        return subtract_except(block["cidr"], block.get("except") or [], warnings)
+    cidrs = []
+    for pod in peer_pods(peer, policy_ns, pods, namespaces):
         ip = pod_ip(pod)
         if ip:
             cidrs.append(ip + "/32")
@@ -126,31 +166,47 @@ def resolve_peer(peer: dict, policy_ns: str, pods: list[dict], namespaces: list[
     return cidrs
 
 
-def port_rules(ports: list[dict], warnings: list[str]) -> list[dict]:
+def named_port_values(name: str, proto: str, target_pods: list[dict]) -> list[int]:
+    values = set()
+    for pod in target_pods:
+        for container in (pod.get("spec") or {}).get("containers") or []:
+            for cp in container.get("ports") or []:
+                if str(cp.get("protocol", "TCP")).upper() != proto:
+                    continue
+                if cp.get("name") == name and cp.get("containerPort") is not None:
+                    values.add(int(cp["containerPort"]))
+    return sorted(values)
+
+
+def resolve_ports(ports: list[dict], direction: str, selected_pods: list[dict], peer_pod_list: list[dict], warnings: list[str]) -> list[dict]:
     if not ports:
         return [{"protocol": "all", "from_port": 0, "to_port": 0}]
     out = []
     for p in ports:
         proto = str(p.get("protocol", "TCP")).upper()
-        if proto == "SCTP":
-            warnings.append("SCTP rule skipped (Fabric SG supports tcp/udp/icmp/all)")
-            continue
-        if proto not in ("TCP", "UDP"):
+        if proto not in ("TCP", "UDP", "SCTP"):
             warnings.append(f"unsupported protocol {proto} skipped")
             continue
         port = p.get("port")
-        if isinstance(port, str):
-            warnings.append(f"named port {port!r} skipped")
-            continue
         if port is None:
-            start, end = 0, 0
-        else:
-            start, end = int(port), int(p.get("endPort", port))
+            out.append({"protocol": proto.lower(), "from_port": 0, "to_port": 0})
+            continue
+        if isinstance(port, str):
+            target_pods = selected_pods if direction == "ingress" else (peer_pod_list or selected_pods)
+            values = named_port_values(port, proto, target_pods)
+            if not values:
+                warnings.append(f"named port {port!r} ({proto}) could not be resolved; rule skipped")
+                continue
+            for value in values:
+                end = int(p.get("endPort", value))
+                out.append({"protocol": proto.lower(), "from_port": value, "to_port": end})
+            continue
+        start, end = int(port), int(p.get("endPort", port))
         out.append({"protocol": proto.lower(), "from_port": start, "to_port": end})
     return out
 
 
-def translate_rules(rule_list: list[dict], direction: str, policy_ns: str, pods: list[dict], namespaces: list[dict], warnings: list[str]) -> list[dict]:
+def translate_rules(rule_list: list[dict], direction: str, policy_ns: str, selected_pods: list[dict], pods: list[dict], namespaces: list[dict], warnings: list[str]) -> list[dict]:
     out = []
     for rule in rule_list or [{}]:
         peer_key = "from" if direction == "ingress" else "to"
@@ -158,7 +214,8 @@ def translate_rules(rule_list: list[dict], direction: str, policy_ns: str, pods:
         ports = rule.get("ports") or []
         for peer in peers:
             cidrs = resolve_peer(peer, policy_ns, pods, namespaces, warnings)
-            for pr in port_rules(ports, warnings):
+            ppods = peer_pods(peer, policy_ns, pods, namespaces)
+            for pr in resolve_ports(ports, direction, selected_pods, ppods, warnings):
                 for cidr in cidrs:
                     out.append({"protocol": pr["protocol"], "cidr": cidr, "from_port": pr["from_port"], "to_port": pr["to_port"]})
     return out
@@ -171,6 +228,14 @@ def desired_rules(pod: dict, policies: list[dict], pods: list[dict], namespaces:
     selected = [p for p in policies if (p.get("metadata") or {}).get("namespace") == ns and labels_match((p.get("spec") or {}).get("podSelector"), labels)]
     if not selected:
         return None
+    selected_pods = [
+        p for p in pods
+        if (p.get("metadata") or {}).get("namespace") == ns
+        and any(
+            labels_match((pol.get("spec") or {}).get("podSelector"), (p.get("metadata") or {}).get("labels") or {})
+            for pol in selected
+        )
+    ]
     ingress_selected = any("Ingress" in policy_types(p) for p in selected)
     egress_selected = any("Egress" in policy_types(p) for p in selected)
     ingress = [{"protocol": "all", "cidr": "0.0.0.0/0", "from_port": 0, "to_port": 0}]
@@ -181,14 +246,14 @@ def desired_rules(pod: dict, policies: list[dict], pods: list[dict], namespaces:
             if "Ingress" in policy_types(p):
                 rules = (p.get("spec") or {}).get("ingress") or []
                 if rules:
-                    ingress.extend(translate_rules(rules, "ingress", ns, pods, namespaces, warnings))
+                    ingress.extend(translate_rules(rules, "ingress", ns, selected_pods, pods, namespaces, warnings))
     if egress_selected:
         egress = []
         for p in selected:
             if "Egress" in policy_types(p):
                 rules = (p.get("spec") or {}).get("egress") or []
                 if rules:
-                    egress.extend(translate_rules(rules, "egress", ns, pods, namespaces, warnings))
+                    egress.extend(translate_rules(rules, "egress", ns, selected_pods, pods, namespaces, warnings))
     return ingress, egress
 
 

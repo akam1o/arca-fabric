@@ -235,6 +235,12 @@ func (a *Agent) IsApplied(ctx context.Context, d *model.NodeDesired) (bool, erro
 					}
 				}
 			}
+			for _, sr := range v.StaticRoutes {
+				fib, err := a.vpp(ctx, "show", "ip", "fib", "table", strconv.Itoa(v.VRFID), sr.Destination)
+				if err != nil || !strings.Contains(fib, sr.NextHop) {
+					return false, nil
+				}
+			}
 		}
 	}
 	return true, nil
@@ -376,6 +382,11 @@ func (a *Agent) Apply(ctx context.Context, d *model.NodeDesired) error {
 		}
 		for _, pr := range v.PeerRoutes {
 			if _, err := a.vpp(ctx, "ip", "route", "add", pr.Destination, "table", vrf, "via", pr.NextHop, "next-hop-table", strconv.Itoa(pr.NextHopVRFID)); err != nil {
+				return err
+			}
+		}
+		for _, sr := range v.StaticRoutes {
+			if _, err := a.vpp(ctx, "ip", "route", "add", sr.Destination, "table", vrf, "via", sr.NextHop, "next-hop-table", vrf); err != nil {
 				return err
 			}
 		}
@@ -562,10 +573,13 @@ func (a *Agent) createACL(ctx context.Context, rules []string) (string, error) {
 func sgACLRule(action, src, dst string, r model.SGRule) string {
 	s := fmt.Sprintf("%s src %s dst %s", action, src, dst)
 	switch r.Protocol {
-	case "tcp", "udp":
+	case "tcp", "udp", "sctp":
 		proto := "6"
-		if r.Protocol == "udp" {
+		switch r.Protocol {
+		case "udp":
 			proto = "17"
+		case "sctp":
+			proto = "132"
 		}
 		s += " proto " + proto
 		if r.FromPort > 0 || r.ToPort > 0 {
@@ -723,6 +737,9 @@ func desiredRouteSet(d *model.NodeDesired) map[routeKey]bool {
 		}
 		for _, pr := range v.PeerRoutes {
 			out[routeKey{vrf, pr.Destination}] = true
+		}
+		for _, sr := range v.StaticRoutes {
+			out[routeKey{vrf, sr.Destination}] = true
 		}
 	}
 	return out

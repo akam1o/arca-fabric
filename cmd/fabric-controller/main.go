@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/akam1o/arca-fabric/internal/controller"
 	"github.com/akam1o/arca-fabric/internal/ctrlurl"
+	"github.com/akam1o/arca-fabric/internal/tlsutil"
 )
 
 func main() {
@@ -38,6 +40,12 @@ func main() {
 		etcdEndpoints   = flag.String("etcd-endpoints", "", "comma-separated etcd endpoints for leader election (enables consensus mode)")
 		etcdPrefix      = flag.String("etcd-election-prefix", "/arca-fabric/controller", "etcd election key prefix")
 		etcdTTL         = flag.Int("etcd-lease-ttl", 5, "etcd session lease TTL in seconds")
+		tlsCert         = flag.String("tls-cert", "", "server TLS certificate file (enables HTTPS)")
+		tlsKey          = flag.String("tls-key", "", "server TLS private key file")
+		tlsClientCA     = flag.String("tls-client-ca", "", "CA bundle; require and verify client certificates (mTLS)")
+		tlsCA           = flag.String("tls-ca", "", "CA bundle for verifying the primary controller during --follow")
+		tlsClientCert   = flag.String("tls-client-cert", "", "client certificate for --follow")
+		tlsClientKey    = flag.String("tls-client-key", "", "client private key for --follow")
 	)
 	flag.Parse()
 
@@ -70,6 +78,14 @@ func main() {
 	auditLog, err := controller.OpenAuditLogWithRetention(auditPath, *auditMaxBytes, *auditMaxFiles, *auditRetain)
 	if err != nil {
 		log.Fatalf("open audit log: %v", err)
+	}
+	serverTLS, err := tlsutil.ServerConfig(*tlsCert, *tlsKey, *tlsClientCA)
+	if err != nil {
+		log.Fatalf("tls config: %v", err)
+	}
+	followerTLS, err := tlsutil.ClientConfig(*tlsCA, *tlsClientCert, *tlsClientKey)
+	if err != nil {
+		log.Fatalf("follower tls config: %v", err)
 	}
 	api := controller.NewServer(store, *token)
 	api.DisableSharedToken = *disableShared
@@ -118,7 +134,7 @@ func main() {
 					return err
 				}
 			}
-			return serveAPI(leaderCtx, *listen, api, stateDesc)
+			return serveAPI(leaderCtx, *listen, api, stateDesc, serverTLS)
 		})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Fatal(err)
@@ -128,6 +144,9 @@ func main() {
 
 	if *follow != "" {
 		follower := controller.NewFollower(*follow, *token, store, *followInterval)
+		if followerTLS != nil {
+			follower.Client = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{TLSClientConfig: followerTLS}}
+		}
 		follower.Logf = log.Printf
 		log.Printf("arca-fabric controller standby: following %s (%s, failover-timeout=%s)", *follow, stateDesc, *failoverTimeout)
 		if err := follower.Wait(ctx, *failoverTimeout); err != nil {
@@ -143,7 +162,7 @@ func main() {
 		}
 		log.Printf("arca-fabric controller promoted from standby (state revision synced)")
 	}
-	if err := serveAPI(ctx, *listen, api, stateDesc); err != nil {
+	if err := serveAPI(ctx, *listen, api, stateDesc, serverTLS); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -161,7 +180,7 @@ func runFenceCommand(ctx context.Context, command string) error {
 	return nil
 }
 
-func serveAPI(ctx context.Context, listen string, api *controller.Server, stateDesc string) error {
+func serveAPI(ctx context.Context, listen string, api *controller.Server, stateDesc string, tlsCfg *tls.Config) error {
 	srv := &http.Server{
 		Addr:              listen,
 		Handler:           api,
@@ -169,6 +188,7 @@ func serveAPI(ctx context.Context, listen string, api *controller.Server, stateD
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		TLSConfig:         tlsCfg,
 	}
 	go func() {
 		<-ctx.Done()
@@ -176,8 +196,18 @@ func serveAPI(ctx context.Context, listen string, api *controller.Server, stateD
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("arca-fabric controller listening on %s (%s)", listen, stateDesc)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	scheme := "http"
+	if tlsCfg != nil {
+		scheme = "https"
+	}
+	log.Printf("arca-fabric controller listening on %s (%s, %s)", listen, scheme, stateDesc)
+	var err error
+	if tlsCfg != nil {
+		err = srv.ListenAndServeTLS("", "")
+	} else {
+		err = srv.ListenAndServe()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

@@ -135,11 +135,14 @@ func TestSecurityGroupsRouteTablesAndRoutingDesired(t *testing.T) {
 	if _, err := CreateSecurityGroup(st, "sg1", "t1", "v1", "", []model.SGRule{{Protocol: "tcp", CIDR: "0.0.0.0/0", FromPort: 80, ToPort: 80}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateSecurityGroup(st, "bad", "t1", "v1", "", []model.SGRule{{Protocol: "sctp", CIDR: "0.0.0.0/0"}}, nil); !errors.Is(err, ErrInvalid) {
+	if _, err := CreateSecurityGroup(st, "bad", "t1", "v1", "", []model.SGRule{{Protocol: "gre", CIDR: "0.0.0.0/0"}}, nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("expected invalid protocol, got %v", err)
 	}
 	if _, err := CreateSecurityGroup(st, "bad2", "t1", "v1", "", []model.SGRule{{Protocol: "tcp", CIDR: "0.0.0.0/0", FromPort: 90, ToPort: 80}}, nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("expected invalid port range, got %v", err)
+	}
+	if _, err := CreateSecurityGroup(st, "sg-sctp", "t1", "v1", "", []model.SGRule{{Protocol: "sctp", CIDR: "0.0.0.0/0", FromPort: 9000, ToPort: 9000}}, nil); err != nil {
+		t.Fatalf("sctp security group rejected: %v", err)
 	}
 	rt, err := CreateRouteTable(st, "rt-block", "v1", []model.Route{{Destination: "10.30.2.0/24", Target: "blackhole"}})
 	if err != nil {
@@ -254,6 +257,58 @@ func TestGatewayTransitAndDefaultRoute(t *testing.T) {
 	d, _ = BuildNodeDesired(st, "n1")
 	if d.VPCs[0].DefaultGateway != "" {
 		t.Fatalf("gateway still present after delete: %+v", d.VPCs[0])
+	}
+}
+
+func TestHostGatewayVPPRoutes(t *testing.T) {
+	st := model.NewState()
+	_, _ = CreateNode(st, "n1", "10.255.0.1", 24)
+	_, _ = CreateNode(st, "n2", "10.255.0.2", 24)
+	_, _ = CreateTenant(st, "t1", "")
+	_, _ = CreateVPC(st, "v1", "t1", "", "10.40.0.0/16")
+	_, _ = CreateSubnet(st, "s1", "v1", "", "10.40.1.0/24")
+	_, _ = CreateSubnet(st, "s2", "v1", "", "10.40.2.0/24")
+	if _, err := CreatePort(st, PortRequest{
+		ID: "svc", Subnet: "s1", IP: "10.40.1.200",
+		Binding: model.Binding{Type: "kvm", Node: "n1", HostIP: "10.40.1.200/32", VPPRoutes: []string{"10.43.0.0/16"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreatePort(st, PortRequest{
+		ID: "p2", Subnet: "s2", Binding: model.Binding{Type: "netns", Node: "n2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreatePort(st, PortRequest{
+		ID: "bad-no-hostip", Subnet: "s2", Binding: model.Binding{Type: "kvm", Node: "n1", VPPRoutes: []string{"10.44.0.0/16"}},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected vpp_routes without host_ip to fail, got %v", err)
+	}
+	if _, err := CreatePort(st, PortRequest{
+		ID: "bad-netns", Subnet: "s2", Binding: model.Binding{Type: "netns", Node: "n1", VPPRoutes: []string{"10.44.0.0/16"}},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected netns vpp_routes to fail, got %v", err)
+	}
+	d1, err := BuildNodeDesired(st, "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d1.VPCs) != 1 || len(d1.VPCs[0].StaticRoutes) != 1 {
+		t.Fatalf("n1 static routes = %+v", d1.VPCs)
+	}
+	sr := d1.VPCs[0].StaticRoutes[0]
+	if sr.Destination != "10.43.0.0/16" || sr.NextHop != "10.40.1.200" {
+		t.Fatalf("unexpected static route: %+v", sr)
+	}
+	if d1.Ports[0].VPPRoutes == nil || d1.Ports[0].VPPRoutes[0] != "10.43.0.0/16" {
+		t.Fatalf("port desired missing vpp_routes: %+v", d1.Ports[0])
+	}
+	d2, err := BuildNodeDesired(st, "n2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d2.VPCs) != 1 || len(d2.VPCs[0].StaticRoutes) != 0 {
+		t.Fatalf("n2 must not install n1's host gateway route: %+v", d2.VPCs)
 	}
 }
 

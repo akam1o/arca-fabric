@@ -4,12 +4,14 @@ import (
 	"context"
 	"flag"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/akam1o/arca-fabric/internal/agent"
+	"github.com/akam1o/arca-fabric/internal/tlsutil"
 )
 
 func main() {
@@ -21,14 +23,24 @@ func main() {
 		vppctl     = flag.String("vppctl", "vppctl", "path to vppctl")
 		poll       = flag.Duration("poll", 2*time.Second, "reconcile poll interval")
 		once       = flag.Bool("once", false, "reconcile once and exit")
+		tlsCA      = flag.String("tls-ca", os.Getenv("FABRIC_TLS_CA"), "CA bundle for verifying the controller (enables TLS)")
+		tlsCert    = flag.String("tls-cert", os.Getenv("FABRIC_TLS_CERT"), "client certificate for mTLS")
+		tlsKey     = flag.String("tls-key", os.Getenv("FABRIC_TLS_KEY"), "client private key for mTLS")
 	)
 	flag.Parse()
 	if *node == "" {
 		log.Fatal("--node is required")
 	}
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	tlsCfg, err := tlsutil.ClientConfig(*tlsCA, *tlsCert, *tlsKey)
+	if err != nil {
+		log.Fatalf("tls config: %v", err)
+	}
 
 	a := agent.NewAgent(*node, *controller, *token, *underlayIf, *vppctl)
+	if tlsCfg != nil {
+		a.Client.HTTP = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsCfg}}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

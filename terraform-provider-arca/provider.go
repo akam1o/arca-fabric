@@ -213,6 +213,15 @@ func resourcePort() *schema.Resource {
 			if v := d.Get("bridge").(string); v != "" {
 				binding["bridge"] = v
 			}
+			if v := d.Get("host_ip").(string); v != "" {
+				binding["host_ip"] = v
+			}
+			if v, ok := d.GetOk("host_routes"); ok {
+				binding["host_routes"] = v.([]any)
+			}
+			if v, ok := d.GetOk("vpp_routes"); ok {
+				binding["vpp_routes"] = v.([]any)
+			}
 			body := map[string]any{"id": d.Get("name"), "name": d.Get("name"), "subnet_id": d.Get("subnet_id"), "ip": d.Get("ip"), "mac": d.Get("mac"), "binding": binding}
 			if v, ok := d.GetOk("security_groups"); ok {
 				body["security_groups"] = v.(*schema.Set).List()
@@ -261,6 +270,9 @@ func resourcePort() *schema.Resource {
 			"netns":           {Type: schema.TypeString, Optional: true, ForceNew: true},
 			"ifname":          {Type: schema.TypeString, Optional: true, ForceNew: true},
 			"bridge":          {Type: schema.TypeString, Optional: true, ForceNew: true},
+			"host_ip":         {Type: schema.TypeString, Optional: true, ForceNew: true},
+			"host_routes":     {Type: schema.TypeList, Optional: true, Elem: &schema.Schema{Type: schema.TypeString}, ForceNew: true},
+			"vpp_routes":      {Type: schema.TypeList, Optional: true, Elem: &schema.Schema{Type: schema.TypeString}, ForceNew: true},
 			"ip":              {Type: schema.TypeString, Optional: true, Computed: true, ForceNew: true},
 			"mac":             {Type: schema.TypeString, Optional: true, Computed: true, ForceNew: true},
 			"security_groups": {Type: schema.TypeSet, Optional: true, Elem: &schema.Schema{Type: schema.TypeString}, ForceNew: true},

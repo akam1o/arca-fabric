@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/akam1o/arca-fabric/internal/tlsutil"
 )
 
 type client struct {
@@ -77,6 +79,9 @@ func main() {
 	fs := flag.NewFlagSet("fabricctl", flag.ContinueOnError)
 	server := fs.String("server", "http://127.0.0.1:8080", "controller URL")
 	token := fs.String("token", os.Getenv("FABRIC_TOKEN"), "bearer token")
+	tlsCA := fs.String("tls-ca", os.Getenv("FABRIC_TLS_CA"), "CA bundle for verifying the controller (enables TLS)")
+	tlsCert := fs.String("tls-cert", os.Getenv("FABRIC_TLS_CERT"), "client certificate for mTLS")
+	tlsKey := fs.String("tls-key", os.Getenv("FABRIC_TLS_KEY"), "client private key for mTLS")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: fabricctl [--server URL] [--token TOKEN] <resource> <action> [flags]")
 		fmt.Fprintln(os.Stderr, "resources: node, tenant, credential, vpc, subnet, port, security-group, route-table, gateway, state")
@@ -87,7 +92,16 @@ func main() {
 		fs.Usage()
 		os.Exit(2)
 	}
-	c := &client{base: strings.TrimRight(*server, "/"), token: *token, http: &http.Client{Timeout: 15 * time.Second}}
+	tlsCfg, err := tlsutil.ClientConfig(*tlsCA, *tlsCert, *tlsKey)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	httpClient := &http.Client{Timeout: 15 * time.Second}
+	if tlsCfg != nil {
+		httpClient.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+	}
+	c := &client{base: strings.TrimRight(*server, "/"), token: *token, http: httpClient}
 	if args[0] == "state" && len(args) == 1 {
 		if err := run(c, "state", "", nil); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
@@ -270,7 +284,7 @@ func parseRules(spec string) ([]sgRule, error) {
 		portSpec := strings.TrimSpace(fields[1])
 		cidr := strings.TrimSpace(fields[2])
 		from, to := 0, 0
-		if proto == "tcp" || proto == "udp" {
+		if proto == "tcp" || proto == "udp" || proto == "sctp" {
 			if portSpec != "" && portSpec != "0" {
 				if idx := strings.Index(portSpec, "-"); idx >= 0 {
 					a, err := strconv.Atoi(portSpec[:idx])
@@ -682,6 +696,8 @@ func runPort(c *client, action string, args []string) error {
 		hostIP := fs.String("host-ip", "", "CIDR address to assign to a kvm host TAP")
 		var hostRoutes stringList
 		fs.Var(&hostRoutes, "host-route", "host route cidr=gateway for a kvm host TAP (repeatable)")
+		var vppRoutes stringList
+		fs.Var(&vppRoutes, "vpp-route", "CIDR routed in the VPC VRF via this kvm host TAP's host_ip (repeatable)")
 		name := fs.String("name", "", "display name")
 		sgs := fs.String("sg", "", "comma-separated security group ids")
 		pos, err := parseFlexible(fs, args)
@@ -703,6 +719,9 @@ func runPort(c *client, action string, args []string) error {
 		}
 		if len(hostRoutes) > 0 {
 			binding["host_routes"] = []string(hostRoutes)
+		}
+		if len(vppRoutes) > 0 {
+			binding["vpp_routes"] = []string(vppRoutes)
 		}
 		var sgIDs []string
 		if strings.TrimSpace(*sgs) != "" {

@@ -128,6 +128,10 @@ type Binding struct {
 	Bridge     string   `json:"bridge,omitempty"`
 	HostIP     string   `json:"host_ip,omitempty"`
 	HostRoutes []string `json:"host_routes,omitempty"`
+	// VPPRoutes are CIDRs installed in the VPC VRF via this kvm host TAP's
+	// host_ip (for example a Kubernetes Service CIDR routed to a host service
+	// gateway).
+	VPPRoutes []string `json:"vpp_routes,omitempty"`
 }
 
 type Port struct {
@@ -225,17 +229,23 @@ type UnderlayDesired struct {
 }
 
 type VPCDesired struct {
-	ID                      string             `json:"id"`
-	VRFID                   int                `json:"vrf_id"`
-	DefaultGateway          string             `json:"default_gateway,omitempty"`
-	DefaultGatewayInterface string             `json:"default_gateway_interface,omitempty"`
-	PeerRoutes              []PeerRouteDesired `json:"peer_routes,omitempty"`
+	ID                      string               `json:"id"`
+	VRFID                   int                  `json:"vrf_id"`
+	DefaultGateway          string               `json:"default_gateway,omitempty"`
+	DefaultGatewayInterface string               `json:"default_gateway_interface,omitempty"`
+	PeerRoutes              []PeerRouteDesired   `json:"peer_routes,omitempty"`
+	StaticRoutes            []StaticRouteDesired `json:"static_routes,omitempty"`
 }
 
 type PeerRouteDesired struct {
 	Destination  string `json:"destination"`
 	NextHop      string `json:"next_hop"`
 	NextHopVRFID int    `json:"next_hop_vrf_id"`
+}
+
+type StaticRouteDesired struct {
+	Destination string `json:"destination"`
+	NextHop     string `json:"next_hop"`
 }
 
 type SubnetDesired struct {
@@ -269,6 +279,7 @@ type PortDesired struct {
 	Bridge      string   `json:"bridge,omitempty"`
 	HostIP      string   `json:"host_ip,omitempty"`
 	HostRoutes  []string `json:"host_routes,omitempty"`
+	VPPRoutes   []string `json:"vpp_routes,omitempty"`
 	VhostSocket string   `json:"vhost_socket,omitempty"`
 	MTU         int      `json:"mtu"`
 	EnforceSG   bool     `json:"enforce_sg"`

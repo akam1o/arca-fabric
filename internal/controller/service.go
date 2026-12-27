@@ -485,7 +485,7 @@ func normalizeRules(rules []model.SGRule) ([]model.SGRule, error) {
 			r.Protocol = "all"
 		}
 		switch r.Protocol {
-		case "tcp", "udp":
+		case "tcp", "udp", "sctp":
 			if r.FromPort < 0 || r.ToPort < 0 || r.FromPort > 65535 || r.ToPort > 65535 {
 				return nil, fmt.Errorf("%w: port must be 0..65535", ErrInvalid)
 			}
@@ -497,7 +497,7 @@ func normalizeRules(rules []model.SGRule) ([]model.SGRule, error) {
 		case "icmp", "all":
 			r.FromPort, r.ToPort = 0, 0
 		default:
-			return nil, fmt.Errorf("%w: protocol must be tcp, udp, icmp, or all", ErrInvalid)
+			return nil, fmt.Errorf("%w: protocol must be tcp, udp, sctp, icmp, or all", ErrInvalid)
 		}
 		p, err := parsePrefix(r.CIDR)
 		if err != nil {
@@ -729,6 +729,9 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 		if len(req.Binding.IfName) > 15 || strings.ContainsAny(req.Binding.IfName, "/ \t\n") || req.Binding.IfName == "." || req.Binding.IfName == ".." {
 			return nil, fmt.Errorf("%w: invalid interface name %q", ErrInvalid, req.Binding.IfName)
 		}
+		if len(req.Binding.VPPRoutes) > 0 {
+			return nil, fmt.Errorf("%w: vpp_routes is only valid for binding type kvm", ErrInvalid)
+		}
 	case "kvm":
 		if req.Binding.NetNS != "" || req.Binding.IfName != "" {
 			return nil, fmt.Errorf("%w: netns and ifname are only valid for binding type netns", ErrInvalid)
@@ -741,6 +744,23 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 				return nil, fmt.Errorf("%w: invalid host_ip %q", ErrInvalid, req.Binding.HostIP)
 			}
 		}
+		if len(req.Binding.VPPRoutes) > 0 && req.Binding.HostIP == "" {
+			return nil, fmt.Errorf("%w: vpp_routes requires host_ip on the kvm binding", ErrInvalid)
+		}
+		seenVPPRoutes := map[string]bool{}
+		normalizedVPPRoutes := make([]string, 0, len(req.Binding.VPPRoutes))
+		for _, cidr := range req.Binding.VPPRoutes {
+			p, err := parsePrefix(cidr)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid vpp_route %q", ErrInvalid, cidr)
+			}
+			if !seenVPPRoutes[p.String()] {
+				seenVPPRoutes[p.String()] = true
+				normalizedVPPRoutes = append(normalizedVPPRoutes, p.String())
+			}
+		}
+		sort.Strings(normalizedVPPRoutes)
+		req.Binding.VPPRoutes = normalizedVPPRoutes
 		for _, hr := range req.Binding.HostRoutes {
 			parts := strings.SplitN(hr, "=", 2)
 			if len(parts) != 2 {
@@ -754,8 +774,8 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 			}
 		}
 	case "vhost":
-		if req.Binding.NetNS != "" || req.Binding.IfName != "" || req.Binding.Bridge != "" || req.Binding.HostIP != "" || len(req.Binding.HostRoutes) > 0 {
-			return nil, fmt.Errorf("%w: netns, ifname, bridge, and host routes are not valid for binding type vhost", ErrInvalid)
+		if req.Binding.NetNS != "" || req.Binding.IfName != "" || req.Binding.Bridge != "" || req.Binding.HostIP != "" || len(req.Binding.HostRoutes) > 0 || len(req.Binding.VPPRoutes) > 0 {
+			return nil, fmt.Errorf("%w: netns, ifname, bridge, host routes, and vpp routes are not valid for binding type vhost", ErrInvalid)
 		}
 	default:
 		return nil, fmt.Errorf("%w: binding type must be netns, kvm, or vhost", ErrInvalid)
@@ -1098,6 +1118,29 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 		}
 	}
 
+	staticByVPC := map[string]map[string]model.StaticRouteDesired{}
+	for _, p := range st.Ports {
+		if p.Binding.Node != nodeName || p.Binding.Type != "kvm" || p.Binding.HostIP == "" || len(p.Binding.VPPRoutes) == 0 {
+			continue
+		}
+		hostPrefix, err := parsePrefix(p.Binding.HostIP)
+		if err != nil {
+			continue
+		}
+		nextHop := hostPrefix.Addr().String()
+		if staticByVPC[p.VPCID] == nil {
+			staticByVPC[p.VPCID] = map[string]model.StaticRouteDesired{}
+		}
+		for _, dst := range p.Binding.VPPRoutes {
+			prefix, err := parsePrefix(dst)
+			if err != nil {
+				continue
+			}
+			key := prefix.String() + "|" + nextHop
+			staticByVPC[p.VPCID][key] = model.StaticRouteDesired{Destination: prefix.String(), NextHop: nextHop}
+		}
+	}
+
 	vpcs := make([]model.VPCDesired, 0, len(neededVPCs))
 	for _, v := range st.VPCs {
 		if !neededVPCs[v.ID] {
@@ -1148,6 +1191,17 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			}
 		}
 		sort.Slice(vd.PeerRoutes, func(i, j int) bool { return vd.PeerRoutes[i].Destination < vd.PeerRoutes[j].Destination })
+		if routes := staticByVPC[v.ID]; len(routes) > 0 {
+			for _, r := range routes {
+				vd.StaticRoutes = append(vd.StaticRoutes, r)
+			}
+			sort.Slice(vd.StaticRoutes, func(i, j int) bool {
+				if vd.StaticRoutes[i].Destination != vd.StaticRoutes[j].Destination {
+					return vd.StaticRoutes[i].Destination < vd.StaticRoutes[j].Destination
+				}
+				return vd.StaticRoutes[i].NextHop < vd.StaticRoutes[j].NextHop
+			})
+		}
 		vpcs = append(vpcs, vd)
 	}
 	sort.Slice(vpcs, func(i, j int) bool { return vpcs[i].ID < vpcs[j].ID })
@@ -1208,6 +1262,7 @@ func BuildNodeDesired(st *model.State, nodeName string) (*model.NodeDesired, err
 			Bridge:      p.Binding.Bridge,
 			HostIP:      p.Binding.HostIP,
 			HostRoutes:  p.Binding.HostRoutes,
+			VPPRoutes:   p.Binding.VPPRoutes,
 			VhostSocket: vhostSocket,
 			MTU:         model.DefaultMTU,
 			EnforceSG:   enforceSG,

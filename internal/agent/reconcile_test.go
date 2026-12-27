@@ -34,6 +34,22 @@ func TestSGACLRuleFormatting(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	got = sgACLRule("permit+reflect", "10.0.1.10/32", "0.0.0.0/0", model.SGRule{Protocol: "sctp", CIDR: "0.0.0.0/0", FromPort: 9000, ToPort: 9000})
+	want = "permit+reflect src 10.0.1.10/32 dst 0.0.0.0/0 proto 132 dport 9000"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestDesiredRouteSetIncludesStaticRoutes(t *testing.T) {
+	d := &model.NodeDesired{VPCs: []model.VPCDesired{{
+		ID: "v1", VRFID: 1000,
+		StaticRoutes: []model.StaticRouteDesired{{Destination: "10.43.0.0/16", NextHop: "10.40.1.200"}},
+	}}}
+	set := desiredRouteSet(d)
+	if !set[routeKey{"1000", "10.43.0.0/16"}] {
+		t.Fatalf("static route missing from desired route set: %+v", set)
+	}
 }
 
 func TestParseVXLANAndBridgeDomainLines(t *testing.T) {

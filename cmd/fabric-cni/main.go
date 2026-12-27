@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/akam1o/arca-fabric/internal/ctrlurl"
+	"github.com/akam1o/arca-fabric/internal/tlsutil"
 )
 
 const (
@@ -35,6 +36,9 @@ type netConf struct {
 	Node           string   `json:"node"`
 	SecurityGroups []string `json:"securityGroups,omitempty"`
 	IP             string   `json:"ip,omitempty"`
+	TLSCA          string   `json:"tlsCA,omitempty"`
+	TLSCert        string   `json:"tlsCert,omitempty"`
+	TLSKey         string   `json:"tlsKey,omitempty"`
 }
 
 type apiClient struct {
@@ -236,6 +240,15 @@ func run() error {
 	if cfg.Node == "" {
 		cfg.Node = os.Getenv("FABRIC_NODE")
 	}
+	if cfg.TLSCA == "" {
+		cfg.TLSCA = os.Getenv("FABRIC_TLS_CA")
+	}
+	if cfg.TLSCert == "" {
+		cfg.TLSCert = os.Getenv("FABRIC_TLS_CERT")
+	}
+	if cfg.TLSKey == "" {
+		cfg.TLSKey = os.Getenv("FABRIC_TLS_KEY")
+	}
 	if cfg.CNIVersion == "" {
 		cfg.CNIVersion = "1.0.0"
 	}
@@ -254,11 +267,19 @@ func run() error {
 	if len(bases) == 0 {
 		bases = []string{strings.TrimRight(cfg.Controller, "/")}
 	}
+	tlsCfg, err := tlsutil.ClientConfig(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)
+	if err != nil {
+		return fmt.Errorf("tls config: %w", err)
+	}
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	if tlsCfg != nil {
+		httpClient.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+	}
 	api := &apiClient{
 		base:  bases[0],
 		bases: bases,
 		token: cfg.Token,
-		http:  &http.Client{Timeout: 10 * time.Second},
+		http:  httpClient,
 	}
 	if cfg.Node == "" {
 		host, _ := os.Hostname()

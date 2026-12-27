@@ -20,6 +20,7 @@ import (
 
 	"github.com/akam1o/arca-fabric/internal/ctrlurl"
 	"github.com/akam1o/arca-fabric/internal/model"
+	"github.com/akam1o/arca-fabric/internal/tlsutil"
 )
 
 type routerAgent struct {
@@ -37,6 +38,7 @@ type routerAgent struct {
 	outsideGateway string
 	natPool        string
 	lastConfig     string
+	httpClient     *http.Client
 }
 
 func (a *routerAgent) fetchDesired(ctx context.Context) (*model.RouterDesired, error) {
@@ -73,7 +75,11 @@ func (a *routerAgent) fetchDesiredFrom(ctx context.Context, base string) (*model
 	if a.token != "" {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	client := a.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -272,8 +278,15 @@ func main() {
 		natPool        = flag.String("nat-pool", "", "NAT44 pool address")
 		poll           = flag.Duration("poll", 2*time.Second, "poll interval")
 		once           = flag.Bool("once", false, "sync once and exit")
+		tlsCA          = flag.String("tls-ca", os.Getenv("FABRIC_TLS_CA"), "CA bundle for verifying the controller (enables TLS)")
+		tlsCert        = flag.String("tls-cert", os.Getenv("FABRIC_TLS_CERT"), "client certificate for mTLS")
+		tlsKey         = flag.String("tls-key", os.Getenv("FABRIC_TLS_KEY"), "client private key for mTLS")
 	)
 	flag.Parse()
+	tlsCfg, err := tlsutil.ClientConfig(*tlsCA, *tlsCert, *tlsKey)
+	if err != nil {
+		log.Fatalf("tls config: %v", err)
+	}
 	if *outsideAddress == "" || *outsideGateway == "" || *natPool == "" {
 		log.Fatal("--outside-address, --outside-gateway and --nat-pool are required")
 	}
@@ -286,6 +299,9 @@ func main() {
 		controller: controllers[0], controllers: controllers, token: *token, arca: *arca, vppctl: *vppctl, hostname: *hostname,
 		insideIf: *insideIf, outsideIf: *outsideIf,
 		outsideAddress: *outsideAddress, outsideGateway: *outsideGateway, natPool: *natPool,
+	}
+	if tlsCfg != nil {
+		a.httpClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsCfg}}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

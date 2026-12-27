@@ -23,12 +23,12 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 - ノード非依存 CNI: `node` フィールドなしの単一 NetworkAttachmentDefinition。`fabric-cni` は `KUBERNETES_NODE_NAME` またはホスト名から、コントローラに登録したノード hostname を使って Fabric ノードを解決します。
 - Neutron 互換 API シム（`/v2.0/networks`、`/v2.0/subnets`、`/v2.0/ports`）。ML2 ドライバや結合試験向けに、network/subnet/port を Fabric の VPC/Subnet/Port へ変換します。
 - 主 CNI ラボ: node3 の k3s を `--flannel-backend=none` とし、`fabric-cni` のみを CNI として構成。Pod は Fabric IP を取得し、EVPN 経由で他クラスタの Pod へ到達し、Service ClusterIP 経由の CoreDNS 名前解決と、Fabric Security Group による Kubernetes NetworkPolicy を動作させます。
-- KVM Port バインディングでホスト TAP の IP・経路（`host_ip`、`host_routes`）と Pod→Service 戻り通信用の MASQUERADE ルールを永続設定。主 CNI ラボのホスト Service Gateway に使用しています。
+- KVM Port バインディングでホスト TAP の IP・経路（`host_ip`、`host_routes`）、Pod→Service 戻り通信用の MASQUERADE ルール、および VPC VRF でホスト TAP の `host_ip` 経由に設定する経路（`vpp_routes`、Kubernetes Service CIDR のホスト Service Gateway 向けルート自動化）を永続設定します。
 - 主 CNI ラボで Service ClusterIP 経由の DNS 解決（`kubernetes.default.svc.cluster.local` → `10.43.0.1`）を確認しました（CoreDNS `10.43.0.10`）。
 - `neutron/arca_ml2.py`: Neutron ML2 メカニズムドライバ。network/subnet/port の post-commit イベントとポートバインディングを Fabric の Neutron 互換 API へ変換します。実 `neutron-server` 26.0.3 にロードして検証済みです。Neutron の network/subnet/port 作成・削除が Fabric の VPC/subnet/port ライフサイクルを駆動し、Neutron が作成した vhost port で起動した QEMU VM が Fabric ゲートウェイへ到達しました。スタンドアロン設定例は `deploy/neutron/` にあります。
-- `scripts/netpol_to_fabric_sg.py`: Kubernetes NetworkPolicy の ipBlock／プロトコル／ポートルールを Fabric Security Group ルールへ変換します。未解決のセレクタ対向は黙って広げず警告します。
+- `scripts/netpol_to_fabric_sg.py`: Kubernetes NetworkPolicy の ipBlock／プロトコル／ポートルールを Fabric Security Group ルールへ変換します。SCTP、名前付きポート（`--named-port`）、`ipBlock.except`（複数 CIDR へ展開）に対応します。未解決のセレクタ対向は黙って広げず警告します。
 - Port の Security Group 更新 API（`PUT /v1/ports/{id}`、`fabricctl port update <id> --sg ...`）により、NetworkPolicy コントローラが稼働中 Port のルールを変更できます。
-- `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。主 CNI の k3s クラスタでライブ検証済みで、Ingress デフォルト拒否で Pod 間 ping がブロックされ、`ipBlock 10.40.0.0/16` の許可で復旧しました。
+- `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決、SCTP、Pod の containerPort から解決する名前付きポート、`ipBlock.except` に対応）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。主 CNI の k3s クラスタでライブ検証済みで、Ingress デフォルト拒否で Pod 間 ping がブロックされ、`ipBlock 10.40.0.0/16` の許可で復旧しました。
 - 単体 Fabric、Multus、主 CNI k3s、Neutron 構成それぞれの IPAM と Security Group の所有者を [docs/lab.ja.md](docs/lab.ja.md) に記載しています。
 - v1.0 運用基盤: サイズローテーション（`-audit-max-bytes`、`-audit-max-files`）と時間ベース保持（`-audit-retain`）対応の監査ログ（`GET /v1/audit`）、Prometheus メトリクス（`GET /metrics`）、直前リビジョンの状態バックアップ／復旧（`state.json.bak`）。
 - v1.0 ラボ計測ハーネス: `scripts/scale-test.sh` と `scripts/upgrade-test.sh`。テナント 50／VPC・Subnet 250／Port 120 までの API レイテンシ、収束時間、テナント間分離、スループット、パケットロス、再起動時間の計測結果は [docs/scale.ja.md](docs/scale.ja.md) に記載しています。インクリメンタルなエージェント再同期により 120 Port 収束 2.558 秒、エージェント再起動ロス 0% を達成しました。
@@ -358,6 +358,8 @@ fabricctl credential delete cred-a
 ```
 
 テナント資格情報は自テナントの VPC、Subnet、Port、Security Group、Route Table、Gateway、Floating IP、Peering のみ閲覧・変更できます。監査エントリには操作した資格情報、ロール、テナント、`X-Request-ID` が記録されます。
+
+HTTPS／mTLS は、コントローラに `--tls-cert`、`--tls-key`、必要ならクライアント証明書を要求する `--tls-client-ca` を指定して有効化します。クライアントは `--tls-ca`、`--tls-cert`、`--tls-key`（または `FABRIC_TLS_CA`／`FABRIC_TLS_CERT`／`FABRIC_TLS_KEY`、`fabric-cni` は設定ファイルの `tlsCA`／`tlsCert`／`tlsKey` も可）を受け付けます。コントローラの `--follow` クライアントは `--tls-ca`、`--tls-client-cert`、`--tls-client-key` を使用します。
 
 | Method | Path | 用途 |
 |---|---|---|

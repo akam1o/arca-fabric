@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -39,6 +40,86 @@ type routerAgent struct {
 	natPool        string
 	lastConfig     string
 	httpClient     *http.Client
+	lcpResync      bool
+	runCmd         func(ctx context.Context, name string, args ...string) (string, error)
+}
+
+var junosIfRE = regexp.MustCompile(`^([a-z]+)-(\d+)/(\d+)/(\d+)(?:\.(\d+))?$`)
+var lcpAddrRE = regexp.MustCompile(`inet (\d+\.\d+\.\d+\.\d+/\d+)`)
+
+// junosToLinuxName mirrors arca-router's LCP naming conversion (ge-0/0/0 ->
+// ge0-0-0, ge-0/0/0.10 -> ge0-0-0v10).
+func junosToLinuxName(name string) (string, error) {
+	m := junosIfRE.FindStringSubmatch(name)
+	if m == nil {
+		return "", fmt.Errorf("invalid Junos interface name %q", name)
+	}
+	out := fmt.Sprintf("%s%s-%s-%s", m[1], m[2], m[3], m[4])
+	if m[5] != "" {
+		out += "v" + m[5]
+	}
+	return out, nil
+}
+
+func (a *routerAgent) command(ctx context.Context, name string, args ...string) (string, error) {
+	if a.runCmd != nil {
+		return a.runCmd(ctx, name, args...)
+	}
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return string(out), err
+}
+
+// resyncLCP keeps the Linux LCP interface address aligned with the Fabric
+// gateway address. arca-router/LCP can leave a stale address after a gateway
+// delete/recreate cycle; this removes stale IPv4 addresses on the managed
+// inside LCP interface and applies the desired gateway address.
+func (a *routerAgent) resyncLCP(ctx context.Context, d *model.RouterDesired) error {
+	if !a.lcpResync {
+		return nil
+	}
+	lcpIf, err := junosToLinuxName(a.insideIf)
+	if err != nil {
+		return nil
+	}
+	desired := ""
+	if len(d.Gateways) == 1 {
+		prefix, err := netip.ParsePrefix(d.Gateways[0].TransitCIDR)
+		if err != nil {
+			return fmt.Errorf("parse transit CIDR %q: %w", d.Gateways[0].TransitCIDR, err)
+		}
+		desired = fmt.Sprintf("%s/%d", d.Gateways[0].RouterIP, prefix.Bits())
+	}
+	out, err := a.command(ctx, "ip", "-o", "-4", "addr", "show", "dev", lcpIf)
+	if err != nil {
+		// LCP interface may not exist yet (or is not managed on this host).
+		log.Printf("lcp resync skipped for %s: %v", lcpIf, strings.TrimSpace(out))
+		return nil
+	}
+	current := map[string]bool{}
+	for _, m := range lcpAddrRE.FindAllStringSubmatch(out, -1) {
+		current[m[1]] = true
+	}
+	changed := false
+	for addr := range current {
+		if addr == desired {
+			continue
+		}
+		if _, err := a.command(ctx, "ip", "addr", "del", addr, "dev", lcpIf); err != nil {
+			log.Printf("lcp resync: remove stale %s from %s: %v", addr, lcpIf, err)
+			continue
+		}
+		changed = true
+	}
+	if desired != "" && !current[desired] {
+		if _, err := a.command(ctx, "ip", "addr", "replace", desired, "dev", lcpIf); err != nil {
+			return fmt.Errorf("lcp resync: set %s on %s: %w", desired, lcpIf, err)
+		}
+		changed = true
+	}
+	if changed {
+		log.Printf("lcp resync: %s address set to %q", lcpIf, desired)
+	}
+	return nil
 }
 
 func (a *routerAgent) fetchDesired(ctx context.Context) (*model.RouterDesired, error) {
@@ -261,7 +342,10 @@ func (a *routerAgent) sync(ctx context.Context) error {
 		}
 		a.lastConfig = cfg
 	}
-	return a.reconcileFloatingIPs(ctx, d.FloatingIPs)
+	if err := a.reconcileFloatingIPs(ctx, d.FloatingIPs); err != nil {
+		return err
+	}
+	return a.resyncLCP(ctx, d)
 }
 
 func main() {
@@ -281,6 +365,7 @@ func main() {
 		tlsCA          = flag.String("tls-ca", os.Getenv("FABRIC_TLS_CA"), "CA bundle for verifying the controller (enables TLS)")
 		tlsCert        = flag.String("tls-cert", os.Getenv("FABRIC_TLS_CERT"), "client certificate for mTLS")
 		tlsKey         = flag.String("tls-key", os.Getenv("FABRIC_TLS_KEY"), "client private key for mTLS")
+		lcpResync      = flag.Bool("lcp-resync", true, "keep the inside Linux LCP interface address aligned with the Fabric gateway")
 	)
 	flag.Parse()
 	tlsCfg, err := tlsutil.ClientConfig(*tlsCA, *tlsCert, *tlsKey)
@@ -299,6 +384,7 @@ func main() {
 		controller: controllers[0], controllers: controllers, token: *token, arca: *arca, vppctl: *vppctl, hostname: *hostname,
 		insideIf: *insideIf, outsideIf: *outsideIf,
 		outsideAddress: *outsideAddress, outsideGateway: *outsideGateway, natPool: *natPool,
+		lcpResync: *lcpResync,
 	}
 	if tlsCfg != nil {
 		a.httpClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsCfg}}

@@ -6,13 +6,13 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 全体計画は [ROADMAP.ja.md](ROADMAP.ja.md) を参照してください。
 
-## 現在の状態: v1.1.0
+## 現在の状態: v1.2.0
 
-全範囲と既知の制限は [v1.1.0 リリースノート](docs/release-v1.1.0.ja.md)、運用基盤は [v1.0.0 リリースノート](docs/release-v1.0.0.ja.md) を参照してください。v1.1 の計画は [v1.1 ロードマップ](docs/roadmap-v1.1.ja.md)、次のマイルストーン案は [v1.2 DNS プロバイダロードマップ](docs/roadmap-v1.2.ja.md) にあります。
+差し替え可能な DNS プロバイダと既知の制限は [v1.2.0 リリースノート](docs/release-v1.2.0.ja.md)、マルチテナント運用と連携は [v1.1.0 リリースノート](docs/release-v1.1.0.ja.md)、運用基盤は [v1.0.0 リリースノート](docs/release-v1.0.0.ja.md) を参照してください。v1.2 の計画は [v1.2 DNS プロバイダロードマップ](docs/roadmap-v1.2.ja.md) にあります。
 
 ## 機能
 
-`v1.1.0` をタグ付け済みです。ロードマップの v1.1 までの全マイルストーンを実装しています。
+`v1.2.0` をタグ付け済みです。ロードマップの v1.2 までの全マイルストーンを実装しています。
 
 - Compute ノード上の FRR を使った BGP EVPN Type 3（IMET）のリモート VTEP 学習と Type 2 の MAC 広告。有効化すると静的 VXLAN トンネルを作成せず、学習した VTEP に応じて VPP の VXLAN トンネルを作成・削除し、ローカル MAC を Linux ダミー／ブリッジ経由で広告、リモート MAC を FRR の状態から VPP の L2 FIB に登録・削除します。
 - VPC のトランジット Subnet を `arca-router` の内側インターフェースへ接続する `Gateway` リソース。エージェントが VPC VRF にルータ経由のデフォルトルートを設定します。

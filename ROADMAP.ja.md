@@ -8,6 +8,8 @@
 
 v1.1.0 をタグ付け済みで、テナント単位の資格情報とサービス層認可、監査の操作主体記録、管理通信の mTLS、`arca-dns` の A／PTR アウトボックス再同期、`arca-lb` VirtualIP 再同期とロードバランサー API／CLI／Terraform 対応、Service CIDR 自動化のための KVM `vpp_routes`、SCTP／名前付きポート／`ipBlock.except` の NetworkPolicy 変換、router-agent の Linux LCP アドレス自動再同期を実装しました。詳細は [docs/release-v1.1.0.ja.md](docs/release-v1.1.0.ja.md) と [docs/roadmap-v1.1.ja.md](docs/roadmap-v1.1.ja.md) を参照してください。
 
+v1.2.0 をタグ付け済みで、差し替え可能な DNS プロバイダを追加しました。能力検証付きプロバイダインターフェース、独立した障害分離を備えた複数プロバイダアウトボックス再同期、`--dns-config` プロバイダ設定、VPC ごとの `dns_provider`、プロバイダ対応の状態／メトリクス、AWS Route 53・Cloudflare DNS・Google Cloud DNS アダプタを実装しています。詳細は [docs/release-v1.2.0.ja.md](docs/release-v1.2.0.ja.md)、[docs/dns-providers.ja.md](docs/dns-providers.ja.md)、[docs/roadmap-v1.2.ja.md](docs/roadmap-v1.2.ja.md) を参照してください。
+
 AWS VPC のリソースモデルを参考にする。初期対象は単一サイト、IPv4、管理者が用意した IP アンダーレイ。AWS API 互換、マルチリージョン、物理ネットワークの自動構築は v1.0 の範囲外とする。以下は開発順の提案で、各バージョンの公開は実機試験の合格を条件とする。
 
 ## 最初の公開デモ（v0.3）

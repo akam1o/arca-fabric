@@ -8,6 +8,8 @@ English | [日本語](ROADMAP.ja.md)
 
 v1.1.0 is tagged and implements the multi-tenant operations and integration slice: per-tenant credentials and service-layer authorization, audit actor attribution, mTLS for management traffic, `arca-dns` A/PTR outbox reconciliation, `arca-lb` VirtualIP reconciliation with load-balancer API/CLI/Terraform support, KVM `vpp_routes` for Service CIDR automation, SCTP/named-port/`ipBlock.except` NetworkPolicy translation, and router-agent Linux LCP address resynchronization; see [docs/release-v1.1.0.md](docs/release-v1.1.0.md) and [docs/roadmap-v1.1.md](docs/roadmap-v1.1.md).
 
+v1.2.0 is tagged and adds pluggable DNS providers: a provider interface with capability validation, multi-provider outbox reconciliation with independent failure isolation, `--dns-config` provider configuration, per-VPC `dns_provider`, provider-aware state/metrics, and AWS Route 53, Cloudflare DNS, and Google Cloud DNS adapters; see [docs/release-v1.2.0.md](docs/release-v1.2.0.md), [docs/dns-providers.md](docs/dns-providers.md), and [docs/roadmap-v1.2.md](docs/roadmap-v1.2.md).
+
 The resource model draws on AWS VPC. The initial scope is a single site with IPv4 and an operator-provided IP underlay. AWS API compatibility, multiple regions, and automated physical network provisioning are outside the scope of v1.0. The milestones below propose a development sequence. Each release must pass its acceptance tests on real infrastructure.
 
 ## First public demo (v0.3)

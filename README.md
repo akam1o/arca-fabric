@@ -6,13 +6,13 @@ arca-fabric is a self-hosted VPC control plane and VPP data plane for KVM virtua
 
 See [ROADMAP.md](ROADMAP.md) for the full plan.
 
-## Current status: v1.1.0
+## Current status: v1.2.0
 
-See [v1.1.0 release notes](docs/release-v1.1.0.md) for the full scope and known limitations, and [v1.0.0 release notes](docs/release-v1.0.0.md) for the operations foundation. The v1.1 plan is in the [v1.1 roadmap](docs/roadmap-v1.1.md); the proposed next milestone is the [v1.2 DNS provider roadmap](docs/roadmap-v1.2.md).
+See [v1.2.0 release notes](docs/release-v1.2.0.md) for pluggable DNS providers and known limitations, [v1.1.0 release notes](docs/release-v1.1.0.md) for multi-tenant operations and integrations, and [v1.0.0 release notes](docs/release-v1.0.0.md) for the operations foundation. The v1.2 plan is in the [v1.2 DNS provider roadmap](docs/roadmap-v1.2.md).
 
 ## Capabilities
 
-`v1.1.0` is tagged. The repository implements all milestones through v1.1:
+`v1.2.0` is tagged. The repository implements all milestones through v1.2:
 
 - BGP EVPN Type 3 (IMET) remote-VTEP discovery and Type 2 MAC advertisement using FRR on the compute nodes. When enabled, the agent stops creating static VXLAN tunnels, creates/removes VPP VXLAN tunnels from learned VTEPs, advertises local tenant MACs through the Linux dummy/bridge helper, and installs/removes remote MACs in the VPP L2 FIB from FRR state.
 - `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.

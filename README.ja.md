@@ -6,6 +6,18 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を同じ VPC に接続�
 
 **v1.2.0** では VPC ごとに DNS プロバイダを選べます。既定の `arca-dns` に加え、AWS Route 53、Cloudflare DNS、Google Cloud DNS に対応しています。
 
+## ダウンロード（Linux x86_64）
+
+[v1.2.0 のバイナリをダウンロード](https://github.com/akam1o/arca-fabric/releases/download/v1.2.0/arca-fabric-v1.2.0-linux-amd64.tar.gz) · [SHA256SUMS](https://github.com/akam1o/arca-fabric/releases/download/v1.2.0/SHA256SUMS) · [リリース一覧](https://github.com/akam1o/arca-fabric/releases)
+
+両方のファイルを同じディレクトリに保存し、次のコマンドでチェックサムを検証してから、5 つの実行ファイルを `bin/` に展開します。
+
+```sh
+sha256sum -c SHA256SUMS && tar -xzf arca-fabric-v1.2.0-linux-amd64.tar.gz
+```
+
+展開後は[デプロイ](#デプロイ)に進んでください。Compute ノードには別途 VPP が必要です。
+
 ## 目的別ガイド
 
 - **初めて試す**：[ビルドとテスト](#ビルドとテスト) → [デプロイ](#デプロイ) → [最初の VPC](#最初の-vpc) → [E2E ラボ検証](#e2e-ラボ検証)
@@ -47,7 +59,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を同じ VPC に接続�
 
 ## ビルドとテスト
 
-Go 1.24 以上が必要です。
+5 つの実行ファイルをまとめてビルドするには Linux と Go 1.24 以上が必要です。
 
 ```bash
 make test

@@ -6,6 +6,18 @@ arca-fabric is a self-hosted networking platform that connects KVM virtual machi
 
 **v1.2.0** adds per-VPC DNS provider selection. Choose the default `arca-dns` or configure AWS Route 53, Cloudflare DNS, or Google Cloud DNS.
 
+## Download (Linux x86_64)
+
+[Download v1.2.0 binaries](https://github.com/akam1o/arca-fabric/releases/download/v1.2.0/arca-fabric-v1.2.0-linux-amd64.tar.gz) · [SHA256SUMS](https://github.com/akam1o/arca-fabric/releases/download/v1.2.0/SHA256SUMS) · [All releases](https://github.com/akam1o/arca-fabric/releases)
+
+Save both files in the same directory, then verify and extract the five binaries into `bin/`:
+
+```sh
+sha256sum -c SHA256SUMS && tar -xzf arca-fabric-v1.2.0-linux-amd64.tar.gz
+```
+
+Continue with [Deploy](#deploy). Install VPP separately on compute nodes.
+
 ## Guides
 
 - **Try it out:** [Build and test](#build-and-test) → [Deploy](#deploy) → [First VPC](#first-vpc) → [E2E lab check](#e2e-lab-check)
@@ -47,7 +59,7 @@ arca-fabric is a self-hosted networking platform that connects KVM virtual machi
 
 ## Build and test
 
-Requires Go 1.24 or newer.
+Building all five binaries requires Linux and Go 1.24 or newer.
 
 ```bash
 make test

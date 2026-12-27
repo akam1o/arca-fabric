@@ -2,57 +2,23 @@
 
 English | [日本語](README.ja.md)
 
-arca-fabric is a self-hosted VPC control plane and VPP data plane for KVM virtual machines and Kubernetes Pods. The long-term goal is a common resource model for VPCs, subnets, ports, routing, security groups, and external connectivity across VM and container workloads.
+arca-fabric is a self-hosted networking platform that connects KVM virtual machines and Kubernetes Pods to the same VPC. A controller manages IP addresses and network configuration, and FD.io VPP forwards packets on each compute node.
 
-See [ROADMAP.md](ROADMAP.md) for the full plan.
+**v1.2.0** adds per-VPC DNS provider selection. Choose the default `arca-dns` or configure AWS Route 53, Cloudflare DNS, or Google Cloud DNS.
 
-## Current status: v1.2.0
+## Guides
 
-See [v1.2.0 release notes](docs/release-v1.2.0.md) for pluggable DNS providers and known limitations, [v1.1.0 release notes](docs/release-v1.1.0.md) for multi-tenant operations and integrations, and [v1.0.0 release notes](docs/release-v1.0.0.md) for the operations foundation. The v1.2 plan is in the [v1.2 DNS provider roadmap](docs/roadmap-v1.2.md).
+- **Try it out:** [Build and test](#build-and-test) → [Deploy](#deploy) → [First VPC](#first-vpc) → [E2E lab check](#e2e-lab-check)
+- **Configure DNS:** [Provider examples, credentials, and PTR support](docs/dns-providers.md)
+- **Evaluate a deployment:** [Lab setup and reproduction steps](docs/lab.md) · [Scale and recovery measurements](docs/scale.md) · [Implementation and lab results](docs/features.md)
+- **Review changes:** [v1.2.0](docs/release-v1.2.0.md) · [v1.1.0](docs/release-v1.1.0.md) · [v1.0.0](docs/release-v1.0.0.md) · [Roadmap](ROADMAP.md)
 
 ## Capabilities
 
-`v1.2.0` is tagged. The repository implements all milestones through v1.2:
-
-- BGP EVPN Type 3 (IMET) remote-VTEP discovery and Type 2 MAC advertisement using FRR on the compute nodes. When enabled, the agent stops creating static VXLAN tunnels, creates/removes VPP VXLAN tunnels from learned VTEPs, advertises local tenant MACs through the Linux dummy/bridge helper, and installs/removes remote MACs in the VPP L2 FIB from FRR state.
-- `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.
-- `fabric-router-agent` runs on the `arca-router` VM, reads `/v1/router/desired`, renders the full router configuration, and applies it through `arca` candidate validation and commit (`restore configuration` + `commit check` + `commit`). It also keeps the inside Linux LCP interface IPv4 address synchronized with the Fabric gateway after gateway delete/recreate cycles (`--lcp-resync`, enabled by default).
-- VPC peering with bilateral approval (`pending` -> `active`), overlapping-CIDR rejection, explicit peering routes in the VPC main route table, and non-transitive forwarding across VPC VRFs.
-- Floating IPs (1:1 static NAT) applied by `fabric-router-agent` as VPP NAT44 static mappings on the arca-router outside interface.
-- Terraform provider `terraform-provider-arca` for VPCs, subnets, ports, security groups, route tables, peerings, floating IPs, and load balancers.
-- Node-independent CNI: a single NetworkAttachmentDefinition without a `node` field; `fabric-cni` resolves the Fabric node from `KUBERNETES_NODE_NAME` or the hostname using the controller's registered node hostnames.
-- Neutron-compatible API shim (`/v2.0/networks`, `/v2.0/subnets`, `/v2.0/ports`) translating network/subnet/port requests to Fabric VPC/subnet/port resources for an ML2 driver or integration tests.
-- Primary CNI lab: k3s on node3 with `--flannel-backend=none` and `fabric-cni` as the only CNI. Pods receive Fabric IPs, reach Pods on other clusters over Fabric EVPN, resolve Kubernetes Services through CoreDNS via the Service ClusterIP, and enforce Kubernetes NetworkPolicy through Fabric security groups.
-- KVM port bindings support persistent host TAP addressing (`host_ip` and `host_routes`), a host-TAP MASQUERADE rule for pod-to-service return traffic, and `vpp_routes` (CIDRs routed in the VPC VRF via the host TAP's `host_ip`, used to automate the Kubernetes Service CIDR route to a host service gateway).
-- Primary CNI lab verified Service ClusterIP DNS resolution (`kubernetes.default.svc.cluster.local` -> `10.43.0.1`) via CoreDNS at `10.43.0.10`.
-- `neutron/arca_ml2.py`: Neutron ML2 mechanism driver mapping network/subnet/port post-commit events to the Fabric Neutron-compatible API, including port binding. Verified loaded into a real `neutron-server` 26.0.3: Neutron network/subnet/port create/delete drove Fabric VPC/subnet/port lifecycle, and a QEMU VM booted on a Neutron-created vhost port reached the Fabric gateway. Example standalone configs are in `deploy/neutron/`.
-- `scripts/netpol_to_fabric_sg.py`: translates Kubernetes NetworkPolicy ipBlock/protocol/port rules into Fabric security-group rules, including SCTP, named ports (via `--named-port`), and `ipBlock.except` expansion into multiple CIDRs; unresolved selector peers are reported instead of being widened silently.
-- Port security-group updates (`PUT /v1/ports/{id}`, `fabricctl port update <id> --sg ...`) allow a NetworkPolicy controller to change rules on live ports.
-- `scripts/netpol_controller.py`: polls Kubernetes NetworkPolicies and Pods via kubectl, maps Pod IPs to Fabric ports, translates selected policies (including pod/namespace selectors resolved to pod `/32`s, SCTP, named ports resolved from Pod container ports, and `ipBlock.except`) into per-port Fabric security groups, and updates live ports. Verified live on the primary-CNI k3s cluster: default-deny Ingress blocked Pod-to-Pod ping, and allowing `ipBlock 10.40.0.0/16` restored it.
-- IPAM and security-group ownership for standalone Fabric, Multus, primary-CNI k3s, and Neutron configurations is documented in [docs/lab.md](docs/lab.md).
-- v1.0 operations foundations: append-only mutation audit log (`GET /v1/audit`) with size-based rotation (`-audit-max-bytes`, `-audit-max-files`) and time-based retention (`-audit-retain`), Prometheus metrics (`GET /metrics`), and previous-revision state backup/recovery (`state.json.bak`).
-- v1.0 lab scale/recovery harness: `scripts/scale-test.sh` and `scripts/upgrade-test.sh` with measured API latency, convergence, cross-tenant isolation, throughput, packet loss, and restart durations at up to 50 tenants / 250 VPCs+subnets / 120 ports in [docs/scale.md](docs/scale.md). Incremental agent reconciliation brought 120-port convergence to 2.558 s and agent restart loss to 0%.
-- v1.0 controller warm standby: `fabric-controller --follow <primary-url> --failover-timeout <duration>` mirrors primary state and promotes itself when the primary is unreachable; `--fence-command` runs an operator fencing step before promotion (promotion is aborted if fencing fails). Verified failover, fencing, and mutation on the promoted standby.
-- v1.0 etcd leader election: `--etcd-endpoints` campaigns controllers in a three-member etcd cluster; only the elected leader serves the API, reloads state on leadership, and steps down when the lease is lost.
-- v1.0 automatic VIP failover: `deploy/keepalived/` configs track local controller `/healthz` and move a shared VIP to the healthy leader; verified VIP failover in 3.3-4.6 s with agents pointing only at the VIP. Parameterized templates, `scripts/install-ha-node.sh`, and `deploy/systemd/arca-fabric-controller-ha.service` package the etcd+keepalived+controller setup.
-- Incremental agent reconciliation: existing TAPs, loopbacks, bridge domains, VRFs, and static tunnels are preserved across reconciles; only stale objects are removed and changed routes are diffed, avoiding redundant VPP CLI calls on existing objects. Verified 120-port convergence 2.558 s, zero-loss agent restart, and an 80-extra-TAP high-fanout run without VPP crashes.
-- v1.0 PostgreSQL state backend: `--database <dsn>` stores the state JSONB in PostgreSQL with a previous-revision backup row, `--import-state` migrates file state, and startup recovers a corrupt main row from the backup. Verified persistence across leader failover and SQL corruption recovery.
-- Client failover: `fabric-agent`, `fabric-router-agent`, and `fabric-cni` accept comma-separated controller URLs and switch to the next endpoint on failure; verified live agent failover to a promoted standby and automatic switch-back.
-- Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
-
-- Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
-- Agent that reconciles node-local desired state into FD.io VPP.
-- VXLAN tunnels between compute nodes (static or EVPN-discovered), with one bridge domain and VNI per subnet.
-- Distributed routing: each compute node has a VPC VRF and a gateway BVI per active subnet, so VMs and Pods can reach other subnets without an external router.
-- Stateful security groups implemented with VPP ACL `permit+reflect` rules on each port TAP.
-- Per-subnet route tables with `local` and `blackhole` routes.
-- Overlapping IPv4 CIDRs across different VPCs, isolated by VNI/bridge domain and VPC VRF.
-- A shared `Port` model with `netns` (lab endpoint and CNI Pod namespace), `kvm` (host TAP), and `vhost` (QEMU vhost-user) bindings.
-- `fabric-cni` CNI plugin for Multus secondary networks, with ADD/DEL/CHECK, idempotent deletion, and rollback on failure.
-- `fabricctl` CLI and systemd units.
-- Verified on two Debian 13 VMs with VPP 26.10: v0.1 connectivity/isolation/recovery, v0.2 cross-subnet routing/security groups/route tables/VRF isolation, and v0.3 k3s + Multus Pod networking plus a KVM vhost-user VM in the same VPC. See [docs/lab.md](docs/lab.md).
-
-From v0.4 the Fabric dataplane uses FRR BGP EVPN for remote VTEP/MAC discovery, and from v0.5 `arca-router` provides the external NAT44 gateway and Floating IPs.
+- **VPC networking:** VXLAN, FRR BGP EVPN Type 2/3, distributed routing, and stateful security groups. Separate VPCs can reuse the same IPv4 address ranges.
+- **Connectivity:** VPC peering, NAT44 and floating IPs through `arca-router`. `fabric-router-agent` synchronizes router configuration.
+- **Integrations:** QEMU vhost-user, Multus, primary CNI on k3s, Kubernetes NetworkPolicy translation, Neutron ML2, and Terraform.
+- **Operations:** Audit logs, Prometheus metrics, JSON file or PostgreSQL storage, etcd leader election, and virtual IP failover with keepalived.
 
 ## Architecture
 
@@ -67,14 +33,14 @@ From v0.4 the Fabric dataplane uses FRR BGP EVPN for remote VTEP/MAC discovery, 
      │           │
   agent n1    agent n2
      │           │
-  VPP n1 ═══ static VXLAN ═══ VPP n2
+  VPP n1 ═════ VXLAN ═════ VPP n2
      │           │
   tenant TAPs / netns or KVM TAPs
 ```
 
 - Each VPC gets a VPP VRF table. Each subnet gets a unique VNI, a VPP bridge domain, and a loopback BVI used as the distributed gateway.
 - A compute node with any port in a VPC creates the VPC VRF and a gateway BVI for every active subnet in that VPC. VXLAN tunnels connect all nodes that participate in the VPC.
-- Ports are created as VPP TAP interfaces. `netns` ports are configured inside a dedicated network namespace; `kvm` ports are left in the host namespace; `vhost` ports are VPP vhost-user server sockets for QEMU.
+`netns` ports are configured inside a dedicated network namespace; `kvm` ports are left in the host namespace; `vhost` ports are VPP vhost-user server sockets for QEMU.
 - Security groups are compiled to stateful VPP ACLs: egress rules on the TAP input, ingress rules on the TAP output. Unmatched traffic is denied when a port has a security group.
 - Route tables are per subnet. `blackhole` routes are compiled to deny rules on the TAP input, before any permit rule. `local` routes represent the VPC CIDR.
 - The agent owns VPP objects in reserved ranges: TAP IDs from 1000, VRF tables from 1000, bridge domains/VNIs and gateway loopbacks from 10000, and netns names prefixed with `fabric-`.
@@ -88,7 +54,7 @@ make test
 make build
 ```
 
-Binaries are written to `bin/`: `fabric-controller`, `fabric-agent`, `fabricctl`, and `fabric-cni`.
+Binaries are written to `bin/`: `fabric-controller`, `fabric-agent`, `fabricctl`, `fabric-cni`, and `fabric-router-agent`.
 
 ## Deploy
 
@@ -419,18 +385,11 @@ For HTTPS/mTLS, start the controller with `--tls-cert`, `--tls-key`, and optiona
 FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 ```
 
-## Known limitations (v0.3)
+## Known limitations
 
-- IPv4 only; no floating IP or VPC peering yet.
-- External gateway is a first slice: the Fabric controller installs the VPC default route and reserves the router transit IP, but `arca-router` configuration and the L2 handoff bridge are still applied manually in the lab.
+- The v1.2.0 cloud DNS adapters were tested against local HTTP servers. See the [release notes](docs/release-v1.2.0.md#known-limitations) for live testing status and zone creation limits.
 - EVPN Type 2/3 is verified on three compute nodes, including route withdrawal, recovery, and MAC move redirection. The VXLAN dataplane is hub-and-spoke rather than full-mesh because VPP 26.10 CLI split-horizon groups were not effective; full-mesh/BUM tuning and duplicate-MAC suppression remain future work. `arca-router` is used for the external gateway, not yet as an EVPN route server.
-- CNI is a secondary network through Multus; Pods still need a primary CNI for cluster networking. Making Fabric the primary CNI and Neutron ML2 integration remain for v0.7.0.
-- A single node-independent NetworkAttachmentDefinition is available; legacy node-specific NADs are still kept as examples.
 - QEMU integration uses `vhost` (vhost-user) with shared guest memory; the legacy `kvm`/TAP binding cannot be attached directly to QEMU.
 - The gateway IP is shared per subnet, but the gateway MAC is node-specific to avoid L2 VXLAN MAC-move drops. Anycast gateway MAC is future work.
-- A desired-state change rebuilds managed VPP objects on that node and briefly interrupts traffic; existing `netns` namespaces are preserved so tenant processes survive policy updates.
-- Route tables support `local` and `blackhole` targets only. Blackholes are enforced on port TAP input ACLs, not by a separate per-subnet VRF.
 - Security-group updates clear existing VPP ACL sessions, so new connections use the new rules; existing connections may be interrupted.
-- The controller stores state in a single JSON file with previous-revision `.bak` recovery; HA and a database are future work.
 - KVM binding creates the host TAP, but the QEMU lifecycle is still managed manually.
-- Management traffic uses bearer credentials over HTTP; mTLS between controller and agents/CNI is not yet implemented (planned for v1.1).

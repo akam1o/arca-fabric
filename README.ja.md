@@ -2,57 +2,23 @@
 
 [English](README.md) | 日本語
 
-arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するためのセルフホスト型 VPC コントロールプレーンおよび VPP データプレーンです。VPC、Subnet、Port、ルーティング、Security Group、外部接続を VM とコンテナで共通のリソースモデルとして扱うことを目指します。
+arca-fabric は、KVM 仮想マシンと Kubernetes Pod を同じ VPC に接続できるセルフホスト型のネットワーク基盤です。コントローラが IP アドレスとネットワーク設定を管理し、各ノードの FD.io VPP がパケットを転送します。
 
-全体計画は [ROADMAP.ja.md](ROADMAP.ja.md) を参照してください。
+**v1.2.0** では VPC ごとに DNS プロバイダを選べます。既定の `arca-dns` に加え、AWS Route 53、Cloudflare DNS、Google Cloud DNS に対応しています。
 
-## 現在の状態: v1.2.0
+## 目的別ガイド
 
-差し替え可能な DNS プロバイダと既知の制限は [v1.2.0 リリースノート](docs/release-v1.2.0.ja.md)、マルチテナント運用と連携は [v1.1.0 リリースノート](docs/release-v1.1.0.ja.md)、運用基盤は [v1.0.0 リリースノート](docs/release-v1.0.0.ja.md) を参照してください。v1.2 の計画は [v1.2 DNS プロバイダロードマップ](docs/roadmap-v1.2.ja.md) にあります。
+- **初めて試す**：[ビルドとテスト](#ビルドとテスト) → [デプロイ](#デプロイ) → [最初の VPC](#最初の-vpc) → [E2E ラボ検証](#e2e-ラボ検証)
+- **DNS を設定する**：[プロバイダの設定例・必要な認証情報・PTR 対応表](docs/dns-providers.ja.md)
+- **構成を検討する**：[ラボ構成と再現手順](docs/lab.ja.md) · [性能・障害復旧の測定結果](docs/scale.ja.md) · [実装と検証の詳細](docs/features.ja.md)
+- **変更点を確認する**：[v1.2.0](docs/release-v1.2.0.ja.md) · [v1.1.0](docs/release-v1.1.0.ja.md) · [v1.0.0](docs/release-v1.0.0.ja.md) · [ロードマップ](ROADMAP.ja.md)
 
-## 機能
+## 主な機能
 
-`v1.2.0` をタグ付け済みです。ロードマップの v1.2 までの全マイルストーンを実装しています。
-
-- Compute ノード上の FRR を使った BGP EVPN Type 3（IMET）のリモート VTEP 学習と Type 2 の MAC 広告。有効化すると静的 VXLAN トンネルを作成せず、学習した VTEP に応じて VPP の VXLAN トンネルを作成・削除し、ローカル MAC を Linux ダミー／ブリッジ経由で広告、リモート MAC を FRR の状態から VPP の L2 FIB に登録・削除します。
-- VPC のトランジット Subnet を `arca-router` の内側インターフェースへ接続する `Gateway` リソース。エージェントが VPC VRF にルータ経由のデフォルトルートを設定します。
-- `fabric-router-agent` が arca-router VM 上で `/v1/router/desired` を読み、ルータの全設定を生成し、`arca` の候補検証とコミット（`restore configuration` + `commit check` + `commit`）で適用します。ゲートウェイ削除・再作成後も、内側 Linux LCP インターフェースの IPv4 アドレスを Fabric ゲートウェイに合わせて自動再同期します（`--lcp-resync`、既定で有効）。
-- VPC Peering（双方承認 `pending` → `active`、CIDR 重複拒否、VPC メイン Route Table への明示ルート、非推移フォワーディング）。
-- Floating IP（1:1 静的 NAT）。`fabric-router-agent` が arca-router の外側インターフェースに VPP NAT44 静的マッピングを登録・削除します。
-- Terraform Provider `terraform-provider-arca`（VPC、Subnet、Port、Security Group、Route Table、Peering、Floating IP、Load Balancer）。
-- ノード非依存 CNI: `node` フィールドなしの単一 NetworkAttachmentDefinition。`fabric-cni` は `KUBERNETES_NODE_NAME` またはホスト名から、コントローラに登録したノード hostname を使って Fabric ノードを解決します。
-- Neutron 互換 API シム（`/v2.0/networks`、`/v2.0/subnets`、`/v2.0/ports`）。ML2 ドライバや結合試験向けに、network/subnet/port を Fabric の VPC/Subnet/Port へ変換します。
-- 主 CNI ラボ: node3 の k3s を `--flannel-backend=none` とし、`fabric-cni` のみを CNI として構成。Pod は Fabric IP を取得し、EVPN 経由で他クラスタの Pod へ到達し、Service ClusterIP 経由の CoreDNS 名前解決と、Fabric Security Group による Kubernetes NetworkPolicy を動作させます。
-- KVM Port バインディングでホスト TAP の IP・経路（`host_ip`、`host_routes`）、Pod→Service 戻り通信用の MASQUERADE ルール、および VPC VRF でホスト TAP の `host_ip` 経由に設定する経路（`vpp_routes`、Kubernetes Service CIDR のホスト Service Gateway 向けルート自動化）を永続設定します。
-- 主 CNI ラボで Service ClusterIP 経由の DNS 解決（`kubernetes.default.svc.cluster.local` → `10.43.0.1`）を確認しました（CoreDNS `10.43.0.10`）。
-- `neutron/arca_ml2.py`: Neutron ML2 メカニズムドライバ。network/subnet/port の post-commit イベントとポートバインディングを Fabric の Neutron 互換 API へ変換します。実 `neutron-server` 26.0.3 にロードして検証済みです。Neutron の network/subnet/port 作成・削除が Fabric の VPC/subnet/port ライフサイクルを駆動し、Neutron が作成した vhost port で起動した QEMU VM が Fabric ゲートウェイへ到達しました。スタンドアロン設定例は `deploy/neutron/` にあります。
-- `scripts/netpol_to_fabric_sg.py`: Kubernetes NetworkPolicy の ipBlock／プロトコル／ポートルールを Fabric Security Group ルールへ変換します。SCTP、名前付きポート（`--named-port`）、`ipBlock.except`（複数 CIDR へ展開）に対応します。未解決のセレクタ対向は黙って広げず警告します。
-- Port の Security Group 更新 API（`PUT /v1/ports/{id}`、`fabricctl port update <id> --sg ...`）により、NetworkPolicy コントローラが稼働中 Port のルールを変更できます。
-- `scripts/netpol_controller.py`: kubectl で Kubernetes NetworkPolicy と Pod を取得し、Pod IP を Fabric Port へ対応付け、選択されたポリシー（pod/namespace セレクタを Pod の `/32` に解決、SCTP、Pod の containerPort から解決する名前付きポート、`ipBlock.except` に対応）を Port 単位の Fabric Security Group に変換して稼働中 Port を更新します。主 CNI の k3s クラスタでライブ検証済みで、Ingress デフォルト拒否で Pod 間 ping がブロックされ、`ipBlock 10.40.0.0/16` の許可で復旧しました。
-- 単体 Fabric、Multus、主 CNI k3s、Neutron 構成それぞれの IPAM と Security Group の所有者を [docs/lab.ja.md](docs/lab.ja.md) に記載しています。
-- v1.0 運用基盤: サイズローテーション（`-audit-max-bytes`、`-audit-max-files`）と時間ベース保持（`-audit-retain`）対応の監査ログ（`GET /v1/audit`）、Prometheus メトリクス（`GET /metrics`）、直前リビジョンの状態バックアップ／復旧（`state.json.bak`）。
-- v1.0 ラボ計測ハーネス: `scripts/scale-test.sh` と `scripts/upgrade-test.sh`。テナント 50／VPC・Subnet 250／Port 120 までの API レイテンシ、収束時間、テナント間分離、スループット、パケットロス、再起動時間の計測結果は [docs/scale.ja.md](docs/scale.ja.md) に記載しています。インクリメンタルなエージェント再同期により 120 Port 収束 2.558 秒、エージェント再起動ロス 0% を達成しました。
-- v1.0 コントローラのウォームスタンバイ: `fabric-controller --follow <primary-url> --failover-timeout <duration>` がプライマリ状態を複製し、プライマリ到達不能時に自動昇格します。`--fence-command` で昇格前のフェンシング処理を実行し、失敗時は昇格を中止します。昇格・フェンシング・昇格後の変更操作を検証済みです。
-- v1.0 etcd リーダー選出: `--etcd-endpoints` で 3 メンバー etcd クラスタ上のコントローラ候補が選出に参加し、選出されたリーダーのみが API を提供します。リーダー就任時に状態を再読み込みし、リース喪失時にステップダウンします。
-- v1.0 自動 VIP フェイルオーバー: `deploy/keepalived/` の設定がローカルコントローラの `/healthz` を監視し、正常なリーダーへ共有 VIP を移動します。VIP のみを指定したエージェントで 3.3〜4.6 秒の VIP フェイルオーバーを検証済みです。パラメータ化テンプレート、`scripts/install-ha-node.sh`、`deploy/systemd/arca-fabric-controller-ha.service` で etcd＋keepalived＋コントローラ構成をパッケージ化しています。
-- インクリメンタルなエージェント再同期: 既存の TAP・loopback・ブリッジドメイン・VRF・静的トンネルを再同期間で保持し、不要なオブジェクトだけを削除、ルート差分も適用し、既存オブジェクトへの冗長な VPP CLI 呼び出しを省略します。120 Port 収束 2.558 秒、エージェント再起動ロス 0%、追加 TAP 80 個の高ファンアウト試験での VPP クラッシュなしを検証済みです。
-- v1.0 PostgreSQL 状態バックエンド: `--database <dsn>` で状態 JSONB を PostgreSQL に保存し、直前リビジョンのバックアップ行を保持します。`--import-state` でファイル状態を移行でき、起動時に破損したメイン行をバックアップから復旧します。リーダーフェイルオーバーをまたぐ永続化と SQL 破損からの復旧を検証済みです。
-- クライアント側フェイルオーバー: `fabric-agent`、`fabric-router-agent`、`fabric-cni` がカンマ区切りのコントローラ URL を受け付け、障害時に次のエンドポイントへ切り替えます。昇格したスタンバイへのエージェント実フェイルオーバーと自動復帰を検証済みです。
-- `arca-router` 1.7.0 の NAT44 外部ゲートウェイを検証済み。Fabric の Pod がルータ経由で外部エンドポイントへ到達し、送信元がプールアドレスへ変換されます。コントローラからの Gateway 削除・再作成に追従してルータ設定も自動更新されます。
-
-- バージョン付き JSON ステートストア、IPAM、VNI／VRF 割り当て、HTTP API を備えたコントローラ
-- ノードごとの目標状態を FD.io VPP に反映するエージェント
-- Compute 間の VXLAN トンネル（静的または EVPN 学習）。Subnet ごとに 1 つのブリッジドメインと VNI を割り当て
-- 分散ルーティング: 各 Compute が VPC 用 VRF と稼働 Subnet ごとのゲートウェイ BVI を持ち、外部ルータなしで Subnet 間通信が可能
-- VPP ACL の `permit+reflect` を使った、Port TAP 単位のステートフル Security Group
-- `local` と `blackhole` を扱う Subnet ごとの Route Table
-- VNI／ブリッジドメインと VPC VRF で分離された、異なる VPC 間での IPv4 CIDR 重複
-- `netns`（ラボ用エンドポイント／CNI Pod 名前空間）、`kvm`（ホスト TAP）、`vhost`（QEMU vhost-user）を扱う共通 `Port` モデル
-- Multus セカンダリネットワーク用の `fabric-cni` CNI プラグイン（ADD/DEL/CHECK、冪等な DEL、失敗時のロールバック）
-- `fabricctl` CLI と systemd ユニット
-- Debian 13 の 2 VM、VPP 26.10 で検証済み。v0.1 の通信・分離・復旧、v0.2 の Subnet 間ルーティング・Security Group・Route Table・VRF 分離、v0.3 の k3s + Multus による Pod 通信と同じ VPC への KVM vhost-user VM 接続を確認しています。詳細は [docs/lab.ja.md](docs/lab.ja.md) を参照してください。
-
-v0.4 以降、Fabric のデータプレーンは FRR の BGP EVPN をリモート VTEP／MAC 学習に使用し、v0.5 以降は `arca-router` が外部 NAT44 ゲートウェイと Floating IP を提供します。
+- **VPC ネットワーク**：VXLAN、FRR による BGP EVPN Type 2/3、分散ルーティング、ステートフルなセキュリティグループ。別々の VPC で同じ IPv4 アドレス範囲を使えます。
+- **外部接続**：VPC ピアリング、`arca-router` による NAT44 と Floating IP。`fabric-router-agent` がルーター設定を同期します。
+- **ワークロード連携**：QEMU vhost-user、Multus、k3s でのプライマリ CNI、Kubernetes NetworkPolicy の変換、Neutron ML2、Terraform。
+- **運用**：監査ログ、Prometheus メトリクス、JSON ファイルまたは PostgreSQL への状態保存、etcd によるリーダー選出と keepalived による仮想 IP の切り替え。
 
 ## アーキテクチャ
 
@@ -67,14 +33,14 @@ v0.4 以降、Fabric のデータプレーンは FRR の BGP EVPN をリモー�
      │           │
   agent n1    agent n2
      │           │
-  VPP n1 ═══ 静的 VXLAN ═══ VPP n2
+  VPP n1 ═════ VXLAN ═════ VPP n2
      │           │
   テナント TAP / netns または KVM TAP
 ```
 
 - VPC ごとに VPP の VRF テーブルを割り当てます。Subnet ごとに一意の VNI、VPP ブリッジドメイン、分散ゲートウェイとして使うループバック BVI を作成します。
 - ある VPC に Port を持つ Compute は、その VPC の VRF と、稼働する全 Subnet のゲートウェイ BVI を作成します。VXLAN トンネルはその VPC に参加する全ノード間に張ります。
-- Port は VPP TAP インターフェースとして作成します。`netns` は専用ネットワーク名前空間内で設定し、`kvm` はホスト名前空間に残し、`vhost` は QEMU 用の VPP vhost-user サーバソケットを作成します。
+`netns` は専用ネットワーク名前空間内で設定し、`kvm` はホスト名前空間に残し、`vhost` は QEMU 用の VPP vhost-user サーバソケットを作成します。
 - Security Group はステートフルな VPP ACL に変換します。Egress ルールは TAP input、Ingress ルールは TAP output に適用し、一致しない通信は拒否します。
 - Route Table は Subnet ごとに持ちます。`blackhole` ルートは許可ルールより先に TAP input の拒否ルールへ変換します。`local` ルートは VPC CIDR を表します。
 - エージェントは予約範囲の VPP オブジェクトを管理します。TAP ID は 1000 以降、VRF テーブルは 1000 以降、ブリッジドメイン／VNI とゲートウェイループバックは 10000 以降、netns 名は `fabric-` で始まります。
@@ -88,7 +54,7 @@ make test
 make build
 ```
 
-`bin/` に `fabric-controller`、`fabric-agent`、`fabricctl`、`fabric-cni` が生成されます。
+`bin/` に `fabric-controller`、`fabric-agent`、`fabricctl`、`fabric-cni`、`fabric-router-agent` が生成されます。
 
 ## デプロイ
 
@@ -419,18 +385,11 @@ HTTPS／mTLS は、コントローラに `--tls-cert`、`--tls-key`、必要な�
 FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 ```
 
-## 既知の制限（v0.3）
+## 既知の制限
 
-- IPv4 のみ。Floating IP、VPC Peering は未実装です。
-- 外部ゲートウェイは初期スライスです。Fabric コントローラは VPC のデフォルトルート設定とルータ用トランジット IP の予約を行いますが、`arca-router` の設定と L2 ハンドオフ用ブリッジはラボでは手動です。
+- v1.2.0 のクラウド DNS アダプタはローカルの HTTP サーバーで検証しています。実際のクラウド環境での検証状況とゾーン作成の制約は[リリースノート](docs/release-v1.2.0.ja.md#既知の制限)を参照してください。
 - EVPN Type 2/3 は 3 ノードで検証済みで、経路撤回・復旧・MAC 移動時の転送先切替を確認しています。VPP 26.10 CLI のスプリットホライズンが効かなかったため VXLAN データプレーンはハブ＆スポークです。フルメッシュ化・BUM 調整・重複 MAC 抑制は今後の課題です。`arca-router` は外部ゲートウェイとして使用していますが、まだ EVPN ルートサーバとしては使っていません。
-- CNI は Multus 経由のセカンダリネットワークです。Pod のクラスタ通信には別途プライマリ CNI が必要で、Fabric の主 CNI 化と Neutron ML2 連携は v0.7.0 向けの残課題です。
-- ノード非依存の単一 NetworkAttachmentDefinition を追加しました（従来のノード別 NAD も例として残しています）。
 - QEMU 接続は共有ゲストメモリを使う `vhost`（vhost-user）です。旧 `kvm`／TAP バインディングは QEMU に直接接続できません。
 - ゲートウェイ IP は Subnet 内で共通ですが、ゲートウェイ MAC は L2 VXLAN の MAC 移動によるドロップを避けるためノードごとに異なります。Anycast ゲートウェイ MAC は今後対応します。
-- 目標状態が変わるたびに、そのノードの管理対象 VPP オブジェクトを再作成するため通信が一時的に中断します。既存の `netns` は保持するため、ポリシー更新でテナントプロセスは停止しません。
-- Route Table のターゲットは `local` と `blackhole` のみです。blackhole は Subnet 専用 VRF ではなく Port TAP の input ACL で適用します。
 - Security Group の更新時に VPP ACL セッションをクリアするため、新規接続には新ルールが適用され、既存接続は中断される場合があります。
-- コントローラの永続化は単一 JSON ファイルと直前リビジョンの `.bak` 復旧です。HA とデータベース対応は今後です。
 - KVM バインディングはホスト TAP を作成しますが、QEMU の起動・停止は手動管理です。
-- 管理通信は HTTP 上の bearer 資格情報です。コントローラとエージェント／CNI 間の mTLS は未実装です（v1.1 で対応予定）。

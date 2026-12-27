@@ -13,7 +13,7 @@ v1.2.0 は v1.1 のプライベート DNS アウトボックスを差し替え�
 - **Cloudflare DNS アダプタ**: スコープ付きトークンで API v4 を使用し、ゾーン名解決、A レコードの upsert／delete、所有情報としてのレコードコメント、PTR 非対応の明示に対応しました。
 - **Google Cloud DNS アダプタ**: `access_token` またはサービスアカウント JSON キー（RS256 JWT トークン交換）、`dnsName` からのマネージドゾーン解決、change の additions／deletions バッチ、オプトインの `zone_creation`（パブリック、またはネットワーク URL 指定でプライベート）に対応しました。
 - **状態・メトリクス・CLI**: プロバイダ付き DNS 状態キーと v1.1 状態の遅延移行、DNS 状態レコード／ゾーンの `provider`、Prometheus メトリクス `arca_fabric_dns_provider_records` と `arca_fabric_dns_provider_zone_errors` を追加しました。
-- **ドキュメント**: プロバイダ設定、能力表、資格情報、制限を [docs/dns-providers.ja.md](docs/dns-providers.ja.md) に記載しました。
+- **ドキュメント**: プロバイダ設定、能力表、資格情報、制限を [docs/dns-providers.ja.md](dns-providers.ja.md) に記載しました。
 
 ## ラボ検証結果
 

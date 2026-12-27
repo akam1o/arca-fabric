@@ -13,7 +13,7 @@ v1.2.0 makes the v1.1 private-DNS outbox pluggable: `arca-dns` remains the defau
 - **Cloudflare DNS adapter**: API v4 with a scoped token, zone lookup by name, A-record upsert/delete, record comments for ownership metadata, and explicit PTR-unsupported capability.
 - **Google Cloud DNS adapter**: `access_token` or service-account JSON key (RS256 JWT token exchange), managed-zone lookup by `dnsName`, batched change additions/deletions, and opt-in `zone_creation` (public, or private with a network URL).
 - **State, metrics, and CLI**: provider-qualified DNS state keys with lazy migration of v1.1 state, `provider` on DNS status records/zones, and Prometheus metrics `arca_fabric_dns_provider_records` and `arca_fabric_dns_provider_zone_errors`.
-- **Documentation**: provider configuration, capability matrix, credential guidance, and limitations in [docs/dns-providers.md](docs/dns-providers.md).
+- **Documentation**: provider configuration, capability matrix, credential guidance, and limitations in [docs/dns-providers.md](dns-providers.md).
 
 ## Verified in the lab
 

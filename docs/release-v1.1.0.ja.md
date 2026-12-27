@@ -27,6 +27,6 @@ v1.1.0 は v1.0.0 の運用基盤の上に、テナント単位の認可と mTLS
 - arca-lb のデータプレーン Agent／VPP による実トラフィック分散は今回のスライスではラボ検証していません。検証対象は Fabric↔arca-lb のコントロールプレーン REST 連携、状態集約、障害時収束です。
 - `LoadBalancer.security_group_ids` は同一 VPC の Security Group として検証・保存しますが、バックエンド Port の Security Group 自動変更やデータプレーン側 SG 適用は未実装です。
 - Terraform Provider のライフサイクルはフェイク API に対する単体テストで確認していますが、新リソースについて Terraform CLI での plan/apply は未実施です。
-- v1.1 の DNS／LB／認可機能を含む規模・ソーク計測は未再実施です。公開済みの v1.0 計測値を [docs/scale.ja.md](docs/scale.ja.md) の基準として維持します。
+- v1.1 の DNS／LB／認可機能を含む規模・ソーク計測は未再実施です。公開済みの v1.0 計測値を [docs/scale.ja.md](scale.ja.md) の基準として維持します。
 - EVPN VXLAN データプレーンは引き続きハブ＆スポークで、フルメッシュ／BUM 調整は未対応です。
 - arca-lb の配置には事前に作成された target／LBCluster が必要で、Fabric は LBCluster／target を作成しません。

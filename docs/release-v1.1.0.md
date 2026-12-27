@@ -27,6 +27,6 @@ v1.1.0 builds on the v1.0.0 operations foundation with multi-tenant authorizatio
 - The arca-lb dataplane Agents/VPP traffic distribution path was not lab-verified in this slice; verification covered the Fabric↔arca-lb control-plane REST integration, status aggregation, and outage convergence.
 - `LoadBalancer.security_group_ids` is validated against the VPC and stored, but automatic backend-port security-group mutation or dataplane SG programming is not implemented.
 - The Terraform provider lifecycle is covered by a unit test against a fake API; a full Terraform CLI plan/apply run was not performed for the new resources.
-- Scale and soak measurements were not repeated for the v1.1 DNS/LB/authorization features; the published v1.0 measurements remain the baseline in [docs/scale.md](docs/scale.md).
+- Scale and soak measurements were not repeated for the v1.1 DNS/LB/authorization features; the published v1.0 measurements remain the baseline in [docs/scale.md](scale.md).
 - The EVPN VXLAN dataplane remains hub-and-spoke; full-mesh/BUM tuning is still open.
 - arca-lb requires pre-created target/LBCluster placement objects in arca-lb; Fabric does not create LBCluster/target resources.

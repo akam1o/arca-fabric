@@ -1,0 +1,41 @@
+# Implementation and lab results through v1.0
+
+[README](../README.md) · [English](features.md) | [日本語](features.ja.md)
+
+- BGP EVPN Type 3 (IMET) remote-VTEP discovery and Type 2 MAC advertisement using FRR on the compute nodes. When enabled, the agent stops creating static VXLAN tunnels, creates/removes VPP VXLAN tunnels from learned VTEPs, advertises local tenant MACs through the Linux dummy/bridge helper, and installs/removes remote MACs in the VPP L2 FIB from FRR state.
+- `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.
+- `fabric-router-agent` runs on the `arca-router` VM, reads `/v1/router/desired`, renders the full router configuration, and applies it through `arca` candidate validation and commit (`restore configuration` + `commit check` + `commit`). It also keeps the inside Linux LCP interface IPv4 address synchronized with the Fabric gateway after gateway delete/recreate cycles (`--lcp-resync`, enabled by default).
+- VPC peering with bilateral approval (`pending` -> `active`), overlapping-CIDR rejection, explicit peering routes in the VPC main route table, and non-transitive forwarding across VPC VRFs.
+- Floating IPs (1:1 static NAT) applied by `fabric-router-agent` as VPP NAT44 static mappings on the arca-router outside interface.
+- Terraform provider `terraform-provider-arca` for VPCs, subnets, ports, security groups, route tables, peerings, floating IPs, and load balancers.
+- Node-independent CNI: a single NetworkAttachmentDefinition without a `node` field; `fabric-cni` resolves the Fabric node from `KUBERNETES_NODE_NAME` or the hostname using the controller's registered node hostnames.
+- Neutron-compatible API shim (`/v2.0/networks`, `/v2.0/subnets`, `/v2.0/ports`) translating network/subnet/port requests to Fabric VPC/subnet/port resources for an ML2 driver or integration tests.
+- Primary CNI lab: k3s on node3 with `--flannel-backend=none` and `fabric-cni` as the only CNI. Pods receive Fabric IPs, reach Pods on other clusters over Fabric EVPN, resolve Kubernetes Services through CoreDNS via the Service ClusterIP, and enforce Kubernetes NetworkPolicy through Fabric security groups.
+- KVM port bindings support persistent host TAP addressing (`host_ip` and `host_routes`), a host-TAP MASQUERADE rule for pod-to-service return traffic, and `vpp_routes` (CIDRs routed in the VPC VRF via the host TAP's `host_ip`, used to automate the Kubernetes Service CIDR route to a host service gateway).
+- Primary CNI lab verified Service ClusterIP DNS resolution (`kubernetes.default.svc.cluster.local` -> `10.43.0.1`) via CoreDNS at `10.43.0.10`.
+- `neutron/arca_ml2.py`: Neutron ML2 mechanism driver mapping network/subnet/port post-commit events to the Fabric Neutron-compatible API, including port binding. Verified loaded into a real `neutron-server` 26.0.3: Neutron network/subnet/port create/delete drove Fabric VPC/subnet/port lifecycle, and a QEMU VM booted on a Neutron-created vhost port reached the Fabric gateway. Example standalone configs are in `deploy/neutron/`.
+- `scripts/netpol_to_fabric_sg.py`: translates Kubernetes NetworkPolicy ipBlock/protocol/port rules into Fabric security-group rules, including SCTP, named ports (via `--named-port`), and `ipBlock.except` expansion into multiple CIDRs; unresolved selector peers are reported instead of being widened silently.
+- Port security-group updates (`PUT /v1/ports/{id}`, `fabricctl port update <id> --sg ...`) allow a NetworkPolicy controller to change rules on live ports.
+- `scripts/netpol_controller.py`: polls Kubernetes NetworkPolicies and Pods via kubectl, maps Pod IPs to Fabric ports, translates selected policies (including pod/namespace selectors resolved to pod `/32`s, SCTP, named ports resolved from Pod container ports, and `ipBlock.except`) into per-port Fabric security groups, and updates live ports. Verified live on the primary-CNI k3s cluster: default-deny Ingress blocked Pod-to-Pod ping, and allowing `ipBlock 10.40.0.0/16` restored it.
+- IPAM and security-group ownership for standalone Fabric, Multus, primary-CNI k3s, and Neutron configurations is documented in [docs/lab.md](lab.md).
+- v1.0 operations foundations: append-only mutation audit log (`GET /v1/audit`) with size-based rotation (`-audit-max-bytes`, `-audit-max-files`) and time-based retention (`-audit-retain`), Prometheus metrics (`GET /metrics`), and previous-revision state backup/recovery (`state.json.bak`).
+- v1.0 lab scale/recovery harness: `scripts/scale-test.sh` and `scripts/upgrade-test.sh` with measured API latency, convergence, cross-tenant isolation, throughput, packet loss, and restart durations at up to 50 tenants / 250 VPCs+subnets / 120 ports in [docs/scale.md](scale.md). Incremental agent reconciliation brought 120-port convergence to 2.558 s and agent restart loss to 0%.
+- v1.0 controller warm standby: `fabric-controller --follow <primary-url> --failover-timeout <duration>` mirrors primary state and promotes itself when the primary is unreachable; `--fence-command` runs an operator fencing step before promotion (promotion is aborted if fencing fails). Verified failover, fencing, and mutation on the promoted standby.
+- v1.0 etcd leader election: `--etcd-endpoints` campaigns controllers in a three-member etcd cluster; only the elected leader serves the API, reloads state on leadership, and steps down when the lease is lost.
+- v1.0 automatic VIP failover: `deploy/keepalived/` configs track local controller `/healthz` and move a shared VIP to the healthy leader; verified VIP failover in 3.3-4.6 s with agents pointing only at the VIP. Parameterized templates, `scripts/install-ha-node.sh`, and `deploy/systemd/arca-fabric-controller-ha.service` package the etcd+keepalived+controller setup.
+- Incremental agent reconciliation: existing TAPs, loopbacks, bridge domains, VRFs, and static tunnels are preserved across reconciles; only stale objects are removed and changed routes are diffed, avoiding redundant VPP CLI calls on existing objects. Verified 120-port convergence 2.558 s, zero-loss agent restart, and an 80-extra-TAP high-fanout run without VPP crashes.
+- v1.0 PostgreSQL state backend: `--database <dsn>` stores the state JSONB in PostgreSQL with a previous-revision backup row, `--import-state` migrates file state, and startup recovers a corrupt main row from the backup. Verified persistence across leader failover and SQL corruption recovery.
+- Client failover: `fabric-agent`, `fabric-router-agent`, and `fabric-cni` accept comma-separated controller URLs and switch to the next endpoint on failure; verified live agent failover to a promoted standby and automatic switch-back.
+- Verified `arca-router` 1.7.0 NAT44 external gateway: a Fabric Pod reaches an outside endpoint through the router with source translation to the configured pool address. Gateway delete/recreate through the controller updates the router configuration automatically.
+
+- Controller with a versioned JSON state store, IPAM, VNI and VRF allocation, and HTTP API.
+- Agent that reconciles node-local desired state into FD.io VPP.
+- VXLAN tunnels between compute nodes (static or EVPN-discovered), with one bridge domain and VNI per subnet.
+- Distributed routing: each compute node has a VPC VRF and a gateway BVI per active subnet, so VMs and Pods can reach other subnets without an external router.
+- Stateful security groups implemented with VPP ACL `permit+reflect` rules on each port TAP.
+- Per-subnet route tables with `local` and `blackhole` routes.
+- Overlapping IPv4 CIDRs across different VPCs, isolated by VNI/bridge domain and VPC VRF.
+- A shared `Port` model with `netns` (lab endpoint and CNI Pod namespace), `kvm` (host TAP), and `vhost` (QEMU vhost-user) bindings.
+- `fabric-cni` CNI plugin for Multus secondary networks, with ADD/DEL/CHECK, idempotent deletion, and rollback on failure.
+- `fabricctl` CLI and systemd units.
+- Verified on two Debian 13 VMs with VPP 26.10: v0.1 connectivity/isolation/recovery, v0.2 cross-subnet routing/security groups/route tables/VRF isolation, and v0.3 k3s + Multus Pod networking plus a KVM vhost-user VM in the same VPC. See [docs/lab.md](lab.md).

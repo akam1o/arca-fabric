@@ -44,6 +44,7 @@ AWS VPC のリソースモデルを参考にする。初期対象は単一サイ
 | v0.6 VPC Peering・Terraform | 双方承認、明示経路、非推移、重複 CIDR 拒否。API の互換性方針を定め、Provider を公開 | A–B、B–C 接続時も A–C は到達不可。Terraform で作成後の再 plan は差分ゼロ。import・変更・destroy を試験 |
 | v0.7 Kubernetes・Neutron | 主 CNI としての Pod 通信、Service との共存、NetworkPolicy の扱いを検証。別トラックで Neutron ML2 の network/subnet/port を対応付ける | Kubernetes のノード間通信・DNS・Service とポリシーを試験。Neutron 経由で VM 作成・削除を確認し、IPAM と SG の管理主体を構成ごとに明記 |
 | v1.0 運用版 | controller 冗長化、DB 復元、監視、監査ログ、ローリング更新、対応規模と制限の公開 | 合意した規模で障害・復旧試験を反復。テナント漏洩ゼロ、収束時間・損失・スループット・更新時間の実測値と復旧手順を公開 |
+| v1.1 マルチテナント運用・連携 | テナント単位の認可と mTLS、`arca-dns`・`arca-lb` 連携、Kubernetes／Neutron の残課題、規模・ソーク計測の拡張。詳細は [docs/roadmap-v1.1.ja.md](docs/roadmap-v1.1.ja.md) | クロステナント API アクセス拒否、障害をまたいだ DNS／LB 状態の収束、Service ゲートウェイ手動作業の解消、v1.1 計測値の公開 |
 
 `arca-dns` は Port の作成・削除に連動するプライベート DNS、`arca-lb` は VPC 内 VIP とバックエンド登録を連携候補とする。v0.3 以降に実際の API と障害時の再同期手段を確認し、個別にリリースする。
 

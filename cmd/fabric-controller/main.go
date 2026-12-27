@@ -29,7 +29,8 @@ func main() {
 		auditMaxBytes   = flag.Int64("audit-max-bytes", 10<<20, "rotate audit log after this many bytes (0 disables rotation)")
 		auditMaxFiles   = flag.Int("audit-max-files", 5, "number of rotated audit log files to keep")
 		auditRetain     = flag.Duration("audit-retain", 7*24*time.Hour, "delete audit entries older than this duration (0 disables time-based retention)")
-		token           = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bearer token")
+		token           = flag.String("token", os.Getenv("FABRIC_TOKEN"), "optional bootstrap bearer token")
+		disableShared   = flag.Bool("disable-shared-token", false, "reject the bootstrap -token and accept only stored credentials")
 		follow          = flag.String("follow", "", "primary controller URL to mirror as a warm standby (empty for active mode)")
 		followInterval  = flag.Duration("follow-interval", time.Second, "standby state poll interval")
 		failoverTimeout = flag.Duration("failover-timeout", 5*time.Second, "promote standby after primary is unreachable for this long (0 disables automatic promotion)")
@@ -71,6 +72,7 @@ func main() {
 		log.Fatalf("open audit log: %v", err)
 	}
 	api := controller.NewServer(store, *token)
+	api.DisableSharedToken = *disableShared
 	api.Audit = auditLog
 	stateDesc := "state=" + *state
 	if *database != "" {

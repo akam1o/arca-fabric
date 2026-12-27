@@ -115,6 +115,10 @@ type nodeMetric struct {
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	if err := principalFrom(r).requireAdmin(); err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	limit := 100
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		if n, err := parsePositiveInt(raw); err == nil {
@@ -152,13 +156,19 @@ func (s *Server) recordRequest(r *http.Request, status int, start time.Time) {
 	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/nodes/") && strings.HasSuffix(r.URL.Path, "/status") {
 		return
 	}
+	p := principalFrom(r)
 	s.Audit.Record(AuditEntry{
-		Time:       start.UTC(),
-		Method:     r.Method,
-		Path:       r.URL.Path,
-		Status:     status,
-		RemoteAddr: r.RemoteAddr,
-		DurationMS: time.Since(start).Milliseconds(),
+		Time:         start.UTC(),
+		Method:       r.Method,
+		Path:         r.URL.Path,
+		Status:       status,
+		RemoteAddr:   r.RemoteAddr,
+		DurationMS:   time.Since(start).Milliseconds(),
+		Actor:        p.ID,
+		Role:         p.Role,
+		TenantID:     p.TenantID,
+		CredentialID: p.CredentialID,
+		RequestID:    p.RequestID,
 	})
 }
 

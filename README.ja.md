@@ -8,7 +8,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 ## 現在の状態: v1.0.0
 
-全範囲と既知の制限は [v1.0.0 リリースノート](docs/release-v1.0.0.ja.md) を参照してください。
+全範囲と既知の制限は [v1.0.0 リリースノート](docs/release-v1.0.0.ja.md) を参照してください。次のマイルストーン案は [v1.1 ロードマップ](docs/roadmap-v1.1.ja.md) を参照してください。
 
 ## 機能
 
@@ -347,13 +347,25 @@ Fabric の Neutron ML2 メカニズムドライバ（`neutron/arca_ml2.py`）が
 
 ## API
 
-トークンを設定した場合、`/healthz` と `/metrics` 以外のエンドポイントは `Authorization: Bearer <token>` が必要です。
+`/healthz` と `/metrics` 以外のエンドポイントは `Authorization: Bearer <token>` が必要です。`--token`（または `FABRIC_TOKEN`）はブートストラップ用の admin 資格情報です。保存された資格情報には `admin`、1 テナントに限定される `tenant`、ノード単位で目標状態／状態報告と CNI の Port 操作に限定される `agent` のロールがあります。トークンは SHA-256 ハッシュで保存され、作成時とローテーション時にのみ返されます。admin 資格情報を作成した後、コントローラに `--disable-shared-token` を渡すとブートストラップトークンを拒否できます。
+
+```bash
+# 共有トークンで admin 資格情報を作成し、テナント資格情報を作成する
+fabricctl credential create admin1 --role admin
+fabricctl credential create cred-a --role tenant --tenant t1
+fabricctl credential rotate cred-a
+fabricctl credential delete cred-a
+```
+
+テナント資格情報は自テナントの VPC、Subnet、Port、Security Group、Route Table、Gateway、Floating IP、Peering のみ閲覧・変更できます。監査エントリには操作した資格情報、ロール、テナント、`X-Request-ID` が記録されます。
 
 | Method | Path | 用途 |
 |---|---|---|
 | GET | `/healthz` | 死活確認 |
 | GET | `/metrics` | Prometheus メトリクス（認証不要） |
-| GET | `/v1/audit` | 最近の変更操作の監査ログ（`?limit=N`） |
+| GET | `/v1/audit` | 最近の変更操作の監査ログ（`?limit=N`、admin のみ） |
+| POST/GET | `/v1/credentials` | API 資格情報の作成・一覧（admin のみ） |
+| POST, DELETE | `/v1/credentials/{id}/rotate`, `/v1/credentials/{id}` | 資格情報のローテーション・失効（admin のみ） |
 | POST/GET | `/v1/nodes` | Compute ノードの登録・一覧 |
 | GET | `/v1/nodes/{node}/desired` | ノードごとの目標状態 |
 | POST | `/v1/nodes/{node}/status` | エージェントの適用リビジョンと状態 |
@@ -392,4 +404,4 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 - Security Group の更新時に VPP ACL セッションをクリアするため、新規接続には新ルールが適用され、既存接続は中断される場合があります。
 - コントローラの永続化は単一 JSON ファイルと直前リビジョンの `.bak` 復旧です。HA とデータベース対応は今後です。
 - KVM バインディングはホスト TAP を作成しますが、QEMU の起動・停止は手動管理です。
-- 管理 API は単一の共有トークンで、テナント単位の認可は未実装です。
+- 管理通信は HTTP 上の bearer 資格情報です。コントローラとエージェント／CNI 間の mTLS は未実装です（v1.1 で対応予定）。

@@ -211,6 +211,9 @@ func normalizeState(st *model.State) error {
 	if st.Tenants == nil {
 		st.Tenants = map[string]*model.Tenant{}
 	}
+	if st.Credentials == nil {
+		st.Credentials = map[string]*model.Credential{}
+	}
 	if st.VPCs == nil {
 		st.VPCs = map[string]*model.VPC{}
 	}
@@ -484,6 +487,9 @@ func cloneState(st *model.State) (*model.State, error) {
 	}
 	if out.Tenants == nil {
 		out.Tenants = map[string]*model.Tenant{}
+	}
+	if out.Credentials == nil {
+		out.Credentials = map[string]*model.Credential{}
 	}
 	if out.VPCs == nil {
 		out.VPCs = map[string]*model.VPC{}

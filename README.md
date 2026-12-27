@@ -8,7 +8,7 @@ See [ROADMAP.md](ROADMAP.md) for the full plan.
 
 ## Current status: v1.0.0
 
-See [v1.0.0 release notes](docs/release-v1.0.0.md) for the full scope and known limitations.
+See [v1.0.0 release notes](docs/release-v1.0.0.md) for the full scope and known limitations. The proposed next milestone is in the [v1.1 roadmap](docs/roadmap-v1.1.md).
 
 ## Capabilities
 
@@ -347,13 +347,25 @@ The Fabric Neutron ML2 mechanism driver (`neutron/arca_ml2.py`) targets these en
 
 ## API
 
-All endpoints except `/healthz` and `/metrics` require `Authorization: Bearer <token>` when a token is configured.
+All endpoints except `/healthz` and `/metrics` require `Authorization: Bearer <token>`. The `--token` (or `FABRIC_TOKEN`) value is a bootstrap admin credential; stored credentials have roles `admin`, `tenant` (scoped to one tenant), or `agent` (scoped to one node for desired state/status and CNI port operations). Tokens are stored as SHA-256 hashes and returned only on creation or rotation. Pass `--disable-shared-token` to the controller once admin credentials exist to reject the bootstrap token.
+
+```bash
+# Bootstrap an admin credential with the shared token, then create a tenant credential
+fabricctl credential create admin1 --role admin
+fabricctl credential create cred-a --role tenant --tenant t1
+fabricctl credential rotate cred-a
+fabricctl credential delete cred-a
+```
+
+Tenant credentials only see and mutate their own tenant's VPCs, subnets, ports, security groups, route tables, gateways, floating IPs, and peerings. Audit entries record the acting credential, role, tenant, and `X-Request-ID`.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/healthz` | Liveness |
 | GET | `/metrics` | Prometheus metrics (unauthenticated) |
-| GET | `/v1/audit` | Recent mutation audit entries (`?limit=N`) |
+| GET | `/v1/audit` | Recent mutation audit entries (`?limit=N`, admin only) |
+| POST/GET | `/v1/credentials` | Create/list API credentials (admin only) |
+| POST, DELETE | `/v1/credentials/{id}/rotate`, `/v1/credentials/{id}` | Rotate/revoke credentials (admin only) |
 | POST/GET | `/v1/nodes` | Register/list compute nodes |
 | GET | `/v1/nodes/{node}/desired` | Node-local desired state |
 | POST | `/v1/nodes/{node}/status` | Agent applied revision and status |
@@ -392,4 +404,4 @@ FABRIC_TOKEN=change-me PEER_SSH=debian@192.168.1.38 ./scripts/e2e.sh
 - Security-group updates clear existing VPP ACL sessions, so new connections use the new rules; existing connections may be interrupted.
 - The controller stores state in a single JSON file with previous-revision `.bak` recovery; HA and a database are future work.
 - KVM binding creates the host TAP, but the QEMU lifecycle is still managed manually.
-- The management API has a single shared token, not per-tenant authorization.
+- Management traffic uses bearer credentials over HTTP; mTLS between controller and agents/CNI is not yet implemented (planned for v1.1).

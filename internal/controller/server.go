@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -15,12 +14,13 @@ import (
 )
 
 type Server struct {
-	Store     *Store
-	Token     string
-	Mux       *http.ServeMux
-	Audit     *AuditLog
-	metricsMu sync.Mutex
-	reqCounts map[string]int64
+	Store              *Store
+	Token              string
+	DisableSharedToken bool
+	Mux                *http.ServeMux
+	Audit              *AuditLog
+	metricsMu          sync.Mutex
+	reqCounts          map[string]int64
 }
 
 func NewServer(store *Store, token string) *Server {
@@ -51,6 +51,11 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /v1/tenants", s.handleCreateTenant)
 	s.Mux.HandleFunc("GET /v1/tenants", s.handleListTenants)
 	s.Mux.HandleFunc("DELETE /v1/tenants/{id}", s.handleDeleteTenant)
+
+	s.Mux.HandleFunc("POST /v1/credentials", s.handleCreateCredential)
+	s.Mux.HandleFunc("GET /v1/credentials", s.handleListCredentials)
+	s.Mux.HandleFunc("POST /v1/credentials/{id}/rotate", s.handleRotateCredential)
+	s.Mux.HandleFunc("DELETE /v1/credentials/{id}", s.handleDeleteCredential)
 
 	s.Mux.HandleFunc("POST /v1/vpcs", s.handleCreateVPC)
 	s.Mux.HandleFunc("GET /v1/vpcs", s.handleListVPCs)
@@ -113,24 +118,37 @@ func (s *Server) routes() {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
-	if s.Token != "" && r.URL.Path != "/healthz" && r.URL.Path != "/metrics" {
-		auth := r.Header.Get("Authorization")
-		token := r.Header.Get("X-Fabric-Token")
-		if strings.HasPrefix(auth, "Bearer ") {
-			token = strings.TrimPrefix(auth, "Bearer ")
-		}
-		if token != s.Token {
-			writeError(rec, http.StatusUnauthorized, "unauthorized")
-			s.recordRequest(r, rec.status, start)
-			return
-		}
+	reqID := r.Header.Get("X-Request-ID")
+	if reqID == "" {
+		reqID = newRequestID()
 	}
+	w.Header().Set("X-Request-ID", reqID)
+	if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
+		s.Mux.ServeHTTP(rec, withPrincipal(r, Principal{RequestID: reqID}))
+		status := rec.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		s.recordRequest(r, status, start)
+		return
+	}
+	p, ok := s.authenticate(r)
+	if !ok {
+		writeError(rec, http.StatusUnauthorized, "unauthorized")
+		s.recordRequest(withPrincipal(r, Principal{RequestID: reqID}), rec.status, start)
+		return
+	}
+	r = withPrincipal(r, p)
 	s.Mux.ServeHTTP(rec, r)
 	status := rec.status
 	if status == 0 {
 		status = http.StatusOK
 	}
 	s.recordRequest(r, status, start)
+}
+
+func (s *Server) service(r *http.Request) *Service {
+	return &Service{Store: s.Store, Principal: principalFrom(r)}
 }
 
 type createNodeReq struct {
@@ -150,12 +168,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	if req.PrefixLen == 0 {
 		req.PrefixLen = 30
 	}
-	var out *model.Node
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreateNodeWithManagement(st, req.Name, req.UnderlayIP, req.ManagementIP, req.Hostname, req.PrefixLen)
-		return err
-	})
+	out, err := s.service(r).CreateNode(req.Name, req.UnderlayIP, req.ManagementIP, req.Hostname, req.PrefixLen)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -164,29 +177,17 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
-	var out []*model.Node
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.Node, 0, len(st.Nodes))
-		for _, n := range st.Nodes {
-			out = append(out, n)
-		}
-		return nil
-	})
-	sortNodes(out)
+	out, err := s.service(r).ListNodes()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("node")
-	var out *model.Node
-	err := s.Store.View(func(st *model.State) error {
-		n, ok := st.Nodes[name]
-		if !ok {
-			return fmt.Errorf("%w: node %q", ErrNotFound, name)
-		}
-		out = n
-		return nil
-	})
+	out, err := s.service(r).GetNode(name)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -208,12 +209,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.Node
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = UpdateNode(st, name, req.ManagementIP, req.UnderlayIP, req.Hostname, req.PrefixLen)
-		return err
-	})
+	out, err := s.service(r).UpdateNode(name, req.ManagementIP, req.UnderlayIP, req.Hostname, req.PrefixLen)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -228,7 +224,7 @@ func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.Store.UpdateStatus(node, req); err != nil {
+	if err := s.service(r).NodeStatus(node, req); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -237,12 +233,7 @@ func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleNodeDesired(w http.ResponseWriter, r *http.Request) {
 	node := r.PathValue("node")
-	var out *model.NodeDesired
-	err := s.Store.View(func(st *model.State) error {
-		var err error
-		out, err = BuildNodeDesired(st, node)
-		return err
-	})
+	out, err := s.service(r).NodeDesired(node)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -261,12 +252,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.Tenant
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreateTenant(st, req.ID, req.Name)
-		return err
-	})
+	out, err := s.service(r).CreateTenant(req.ID, req.Name)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -275,22 +261,65 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListTenants(w http.ResponseWriter, r *http.Request) {
-	var out []*model.Tenant
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.Tenant, 0, len(st.Tenants))
-		for _, t := range st.Tenants {
-			out = append(out, t)
-		}
-		return nil
-	})
-	sortTenants(out)
+	out, err := s.service(r).ListTenants()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeleteTenant(st, id) })
+	if err := s.service(r).DeleteTenant(id); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type credentialReq struct {
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	Role     string `json:"role"`
+	TenantID string `json:"tenant_id,omitempty"`
+	Node     string `json:"node,omitempty"`
+}
+
+func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) {
+	var req credentialReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := s.service(r).CreateCredential(req.ID, req.Name, req.Role, req.TenantID, req.Node)
 	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
+	out, err := s.service(r).ListCredentials()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) {
+	out, err := s.service(r).RotateCredential(r.PathValue("id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteCredential(w http.ResponseWriter, r *http.Request) {
+	if err := s.service(r).DeleteCredential(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -310,12 +339,7 @@ func (s *Server) handleCreateVPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.VPC
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreateVPC(st, req.ID, req.TenantID, req.Name, req.CIDR)
-		return err
-	})
+	out, err := s.service(r).CreateVPC(req.ID, req.TenantID, req.Name, req.CIDR)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -324,22 +348,16 @@ func (s *Server) handleCreateVPC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListVPCs(w http.ResponseWriter, r *http.Request) {
-	var out []*model.VPC
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.VPC, 0, len(st.VPCs))
-		for _, v := range st.VPCs {
-			out = append(out, v)
-		}
-		return nil
-	})
-	sortVPCs(out)
+	out, err := s.service(r).ListVPCs()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleDeleteVPC(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeleteVPC(st, id) })
-	if err != nil {
+	if err := s.service(r).DeleteVPC(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -360,12 +378,7 @@ func (s *Server) handleCreateSubnet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.Subnet
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreateSubnetWithRouteTable(st, req.ID, req.VPCID, req.Name, req.CIDR, req.RouteTableID)
-		return err
-	})
+	out, err := s.service(r).CreateSubnet(req.ID, req.VPCID, req.Name, req.CIDR, req.RouteTableID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -374,29 +387,16 @@ func (s *Server) handleCreateSubnet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListSubnets(w http.ResponseWriter, r *http.Request) {
-	var out []*model.Subnet
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.Subnet, 0, len(st.Subnets))
-		for _, sn := range st.Subnets {
-			out = append(out, sn)
-		}
-		return nil
-	})
-	sortSubnets(out)
+	out, err := s.service(r).ListSubnets()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleGetSubnet(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var out *model.Subnet
-	err := s.Store.View(func(st *model.State) error {
-		sn, ok := st.Subnets[id]
-		if !ok {
-			return fmt.Errorf("%w: subnet %q", ErrNotFound, id)
-		}
-		out = sn
-		return nil
-	})
+	out, err := s.service(r).GetSubnet(r.PathValue("id"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -405,9 +405,7 @@ func (s *Server) handleGetSubnet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteSubnet(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeleteSubnet(st, id) })
-	if err != nil {
+	if err := s.service(r).DeleteSubnet(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -420,12 +418,7 @@ func (s *Server) handleCreatePort(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.Port
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreatePort(st, req)
-		return err
-	})
+	out, err := s.service(r).CreatePort(req)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -434,29 +427,16 @@ func (s *Server) handleCreatePort(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListPorts(w http.ResponseWriter, r *http.Request) {
-	var out []*model.Port
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.Port, 0, len(st.Ports))
-		for _, p := range st.Ports {
-			out = append(out, p)
-		}
-		return nil
-	})
-	sortPorts(out)
+	out, err := s.service(r).ListPorts()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleGetPort(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var out *model.Port
-	err := s.Store.View(func(st *model.State) error {
-		p, ok := st.Ports[id]
-		if !ok {
-			return fmt.Errorf("%w: port %q", ErrNotFound, id)
-		}
-		out = p
-		return nil
-	})
+	out, err := s.service(r).GetPort(r.PathValue("id"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -473,12 +453,7 @@ func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.Port
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = UpdatePortSecurityGroups(st, id, req.SecurityGroupIDs)
-		return err
-	})
+	out, err := s.service(r).UpdatePortSecurityGroups(id, req.SecurityGroupIDs)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -487,9 +462,7 @@ func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeletePort(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeletePort(st, id) })
-	if err != nil {
+	if err := s.service(r).DeletePort(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -511,12 +484,7 @@ func (s *Server) handleCreateSecurityGroup(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.SecurityGroup
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreateSecurityGroup(st, req.ID, req.TenantID, req.VPCID, req.Name, req.Ingress, req.Egress)
-		return err
-	})
+	out, err := s.service(r).CreateSecurityGroup(req.ID, req.TenantID, req.VPCID, req.Name, req.Ingress, req.Egress)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -525,15 +493,11 @@ func (s *Server) handleCreateSecurityGroup(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleListSecurityGroups(w http.ResponseWriter, r *http.Request) {
-	var out []*model.SecurityGroup
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.SecurityGroup, 0, len(st.SecurityGroups))
-		for _, sg := range st.SecurityGroups {
-			out = append(out, sg)
-		}
-		return nil
-	})
-	sortBy(out, func(a, b *model.SecurityGroup) bool { return a.ID < b.ID })
+	out, err := s.service(r).ListSecurityGroups()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -544,12 +508,7 @@ func (s *Server) handleUpdateSecurityGroup(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.SecurityGroup
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = UpdateSecurityGroup(st, id, req.Ingress, req.Egress)
-		return err
-	})
+	out, err := s.service(r).UpdateSecurityGroup(id, req.Ingress, req.Egress)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -558,9 +517,7 @@ func (s *Server) handleUpdateSecurityGroup(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleDeleteSecurityGroup(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeleteSecurityGroup(st, id) })
-	if err != nil {
+	if err := s.service(r).DeleteSecurityGroup(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -579,12 +536,7 @@ func (s *Server) handleCreateRouteTable(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.RouteTable
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreateRouteTable(st, req.ID, req.VPCID, req.Routes)
-		return err
-	})
+	out, err := s.service(r).CreateRouteTable(req.ID, req.VPCID, req.Routes)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -593,15 +545,11 @@ func (s *Server) handleCreateRouteTable(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListRouteTables(w http.ResponseWriter, r *http.Request) {
-	var out []*model.RouteTable
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.RouteTable, 0, len(st.RouteTables))
-		for _, rt := range st.RouteTables {
-			out = append(out, rt)
-		}
-		return nil
-	})
-	sortBy(out, func(a, b *model.RouteTable) bool { return a.ID < b.ID })
+	out, err := s.service(r).ListRouteTables()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -612,12 +560,7 @@ func (s *Server) handleUpdateRouteTable(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.RouteTable
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = UpdateRouteTable(st, id, req.Routes)
-		return err
-	})
+	out, err := s.service(r).UpdateRouteTable(id, req.Routes)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -626,9 +569,7 @@ func (s *Server) handleUpdateRouteTable(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDeleteRouteTable(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeleteRouteTable(st, id) })
-	if err != nil {
+	if err := s.service(r).DeleteRouteTable(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -648,12 +589,7 @@ func (s *Server) handleCreateGateway(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.Gateway
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreateGateway(st, req.ID, req.VPCID, req.TransitSubnetID, req.RouterIP)
-		return err
-	})
+	out, err := s.service(r).CreateGateway(req.ID, req.VPCID, req.TransitSubnetID, req.RouterIP)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -662,22 +598,16 @@ func (s *Server) handleCreateGateway(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListGateways(w http.ResponseWriter, r *http.Request) {
-	var out []*model.Gateway
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.Gateway, 0, len(st.Gateways))
-		for _, gw := range st.Gateways {
-			out = append(out, gw)
-		}
-		return nil
-	})
-	sortBy(out, func(a, b *model.Gateway) bool { return a.ID < b.ID })
+	out, err := s.service(r).ListGateways()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleDeleteGateway(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeleteGateway(st, id) })
-	if err != nil {
+	if err := s.service(r).DeleteGateway(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -696,12 +626,7 @@ func (s *Server) handleCreateFloatingIP(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.FloatingIP
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreateFloatingIP(st, req.ID, req.ExternalIP, req.PortID)
-		return err
-	})
+	out, err := s.service(r).CreateFloatingIP(req.ID, req.ExternalIP, req.PortID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -710,22 +635,16 @@ func (s *Server) handleCreateFloatingIP(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListFloatingIPs(w http.ResponseWriter, r *http.Request) {
-	var out []*model.FloatingIP
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.FloatingIP, 0, len(st.FloatingIPs))
-		for _, f := range st.FloatingIPs {
-			out = append(out, f)
-		}
-		return nil
-	})
-	sortBy(out, func(a, b *model.FloatingIP) bool { return a.ID < b.ID })
+	out, err := s.service(r).ListFloatingIPs()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleDeleteFloatingIP(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeleteFloatingIP(st, id) })
-	if err != nil {
+	if err := s.service(r).DeleteFloatingIP(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -744,12 +663,7 @@ func (s *Server) handleCreatePeering(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var out *model.Peering
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = CreatePeering(st, req.ID, req.RequesterVPCID, req.AccepterVPCID)
-		return err
-	})
+	out, err := s.service(r).CreatePeering(req.ID, req.RequesterVPCID, req.AccepterVPCID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -758,26 +672,16 @@ func (s *Server) handleCreatePeering(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListPeerings(w http.ResponseWriter, r *http.Request) {
-	var out []*model.Peering
-	_ = s.Store.View(func(st *model.State) error {
-		out = make([]*model.Peering, 0, len(st.Peerings))
-		for _, p := range st.Peerings {
-			out = append(out, p)
-		}
-		return nil
-	})
-	sortBy(out, func(a, b *model.Peering) bool { return a.ID < b.ID })
+	out, err := s.service(r).ListPeerings()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleAcceptPeering(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var out *model.Peering
-	err := s.Store.Update(func(st *model.State) error {
-		var err error
-		out, err = AcceptPeering(st, id)
-		return err
-	})
+	out, err := s.service(r).AcceptPeering(r.PathValue("id"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -786,9 +690,7 @@ func (s *Server) handleAcceptPeering(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeletePeering(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.Update(func(st *model.State) error { return DeletePeering(st, id) })
-	if err != nil {
+	if err := s.service(r).DeletePeering(r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -796,12 +698,7 @@ func (s *Server) handleDeletePeering(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRouterDesired(w http.ResponseWriter, r *http.Request) {
-	var out *model.RouterDesired
-	err := s.Store.View(func(st *model.State) error {
-		var err error
-		out, err = BuildRouterDesired(st)
-		return err
-	})
+	out, err := s.service(r).RouterDesired()
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -810,17 +707,16 @@ func (s *Server) handleRouterDesired(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetEVPN(w http.ResponseWriter, r *http.Request) {
-	err := s.Store.View(func(st *model.State) error {
-		if st.EVPN == nil {
-			writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
-			return nil
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "asn": st.EVPN.ASN})
-		return nil
-	})
+	enabled, asn, err := s.service(r).GetEVPN()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, err)
+		return
 	}
+	if !enabled {
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "asn": asn})
 }
 
 func (s *Server) handleSetEVPN(w http.ResponseWriter, r *http.Request) {
@@ -836,7 +732,7 @@ func (s *Server) handleSetEVPN(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled {
 		asn = req.ASN
 	}
-	if err := s.Store.Update(func(st *model.State) error { return SetEVPN(st, asn) }); err != nil {
+	if err := s.service(r).SetEVPN(asn); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -844,13 +740,12 @@ func (s *Server) handleSetEVPN(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	err := s.Store.View(func(st *model.State) error {
-		writeJSON(w, http.StatusOK, st)
-		return nil
-	})
+	st, err := s.service(r).State()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func decodeJSON(r *http.Request, v any) error {
@@ -884,6 +779,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrConflict):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrForbidden):
+		writeError(w, http.StatusForbidden, err.Error())
 	default:
 		log.Printf("internal error: %v", err)
 		writeError(w, http.StatusInternalServerError, err.Error())

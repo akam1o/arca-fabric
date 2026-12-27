@@ -21,6 +21,7 @@ type State struct {
 	NextTapID      int                       `json:"next_tap_id"`
 	Nodes          map[string]*Node          `json:"nodes"`
 	Tenants        map[string]*Tenant        `json:"tenants"`
+	Credentials    map[string]*Credential    `json:"credentials,omitempty"`
 	VPCs           map[string]*VPC           `json:"vpcs"`
 	Subnets        map[string]*Subnet        `json:"subnets"`
 	Ports          map[string]*Port          `json:"ports"`
@@ -52,6 +53,7 @@ func NewState() *State {
 		NextTapID:      FirstTapID,
 		Nodes:          map[string]*Node{},
 		Tenants:        map[string]*Tenant{},
+		Credentials:    map[string]*Credential{},
 		VPCs:           map[string]*VPC{},
 		Subnets:        map[string]*Subnet{},
 		Ports:          map[string]*Port{},
@@ -79,6 +81,20 @@ type Tenant struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// Credential is an API credential stored in controller state. The plaintext
+// token is returned only when the credential is created or rotated; only its
+// SHA-256 hash is persisted.
+type Credential struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name,omitempty"`
+	Role        string    `json:"role"`
+	TenantID    string    `json:"tenant_id,omitempty"`
+	Node        string    `json:"node,omitempty"`
+	TokenHash   string    `json:"token_hash"`
+	TokenPrefix string    `json:"token_prefix,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type VPC struct {

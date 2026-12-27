@@ -79,7 +79,7 @@ func main() {
 	token := fs.String("token", os.Getenv("FABRIC_TOKEN"), "bearer token")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: fabricctl [--server URL] [--token TOKEN] <resource> <action> [flags]")
-		fmt.Fprintln(os.Stderr, "resources: node, tenant, vpc, subnet, port, security-group, route-table, gateway, state")
+		fmt.Fprintln(os.Stderr, "resources: node, tenant, credential, vpc, subnet, port, security-group, route-table, gateway, state")
 	}
 	_ = fs.Parse(os.Args[1:])
 	args := fs.Args()
@@ -115,6 +115,8 @@ func run(c *client, resource, action string, args []string) error {
 		return runNode(c, action, args)
 	case "tenant":
 		return runTenant(c, action, args)
+	case "credential":
+		return runCredential(c, action, args)
 	case "vpc":
 		return runVPC(c, action, args)
 	case "subnet":
@@ -540,6 +542,46 @@ func runTenant(c *client, action string, args []string) error {
 		return c.print(http.MethodDelete, "/v1/tenants/"+args[0], nil)
 	default:
 		return fmt.Errorf("unknown tenant action %q", action)
+	}
+}
+
+func runCredential(c *client, action string, args []string) error {
+	switch action {
+	case "list":
+		return c.print(http.MethodGet, "/v1/credentials", nil)
+	case "create":
+		fs := flag.NewFlagSet("credential create", flag.ContinueOnError)
+		role := fs.String("role", "tenant", "role: admin, tenant, or agent")
+		tenant := fs.String("tenant", "", "tenant id (required for tenant role)")
+		node := fs.String("node", "", "node name (optional for agent role)")
+		name := fs.String("name", "", "display name")
+		pos, err := parseFlexible(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: fabricctl credential create <id> --role tenant --tenant <tenant> [--name NAME]")
+		}
+		body := map[string]any{"id": pos[0], "role": *role, "name": *name}
+		if *tenant != "" {
+			body["tenant_id"] = *tenant
+		}
+		if *node != "" {
+			body["node"] = *node
+		}
+		return c.print(http.MethodPost, "/v1/credentials", body)
+	case "rotate":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl credential rotate <id>")
+		}
+		return c.print(http.MethodPost, "/v1/credentials/"+args[0]+"/rotate", nil)
+	case "delete":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl credential delete <id>")
+		}
+		return c.print(http.MethodDelete, "/v1/credentials/"+args[0], nil)
+	default:
+		return fmt.Errorf("unknown credential action %q", action)
 	}
 }
 

@@ -18,12 +18,17 @@ const (
 )
 
 type AuditEntry struct {
-	Time       time.Time `json:"time"`
-	Method     string    `json:"method"`
-	Path       string    `json:"path"`
-	Status     int       `json:"status"`
-	RemoteAddr string    `json:"remote_addr,omitempty"`
-	DurationMS int64     `json:"duration_ms"`
+	Time         time.Time `json:"time"`
+	Method       string    `json:"method"`
+	Path         string    `json:"path"`
+	Status       int       `json:"status"`
+	RemoteAddr   string    `json:"remote_addr,omitempty"`
+	DurationMS   int64     `json:"duration_ms"`
+	Actor        string    `json:"actor,omitempty"`
+	Role         string    `json:"role,omitempty"`
+	TenantID     string    `json:"tenant_id,omitempty"`
+	CredentialID string    `json:"credential_id,omitempty"`
+	RequestID    string    `json:"request_id,omitempty"`
 }
 
 type AuditLog struct {

@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"fmt"
 	"net/http"
 	"net/netip"
 
@@ -33,13 +32,15 @@ func toNeutronNetwork(v *model.VPC) neutronNetwork {
 func (s *Server) handleNeutronNetworks(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		var out []neutronNetwork
-		_ = s.Store.View(func(st *model.State) error {
-			for _, v := range st.VPCs {
-				out = append(out, toNeutronNetwork(v))
-			}
-			return nil
-		})
+		vpcs, err := s.service(r).ListVPCs()
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		out := make([]neutronNetwork, 0, len(vpcs))
+		for _, v := range vpcs {
+			out = append(out, toNeutronNetwork(v))
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"networks": out})
 	case http.MethodPost:
 		var req struct {
@@ -71,12 +72,7 @@ func (s *Server) handleNeutronNetworks(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "cidr is required by the Fabric Neutron shim")
 			return
 		}
-		var out *model.VPC
-		err := s.Store.Update(func(st *model.State) error {
-			var err error
-			out, err = CreateVPC(st, id, tenant, req.Network.Name, req.Network.CIDR)
-			return err
-		})
+		out, err := s.service(r).CreateVPC(id, tenant, req.Network.Name, req.Network.CIDR)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -91,23 +87,14 @@ func (s *Server) handleNeutronNetwork(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	switch r.Method {
 	case http.MethodGet:
-		var out *model.VPC
-		err := s.Store.View(func(st *model.State) error {
-			v, ok := st.VPCs[id]
-			if !ok {
-				return fmt.Errorf("%w: network %q", ErrNotFound, id)
-			}
-			out = v
-			return nil
-		})
+		out, err := s.service(r).GetVPC(id)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"network": toNeutronNetwork(out)})
 	case http.MethodDelete:
-		err := s.Store.Update(func(st *model.State) error { return DeleteVPC(st, id) })
-		if err != nil {
+		if err := s.service(r).DeleteVPC(id); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -143,9 +130,14 @@ func toNeutronSubnet(st *model.State, sn *model.Subnet) neutronSubnet {
 func (s *Server) handleNeutronSubnets(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		var out []neutronSubnet
+		subnets, err := s.service(r).ListSubnets()
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		out := make([]neutronSubnet, 0, len(subnets))
 		_ = s.Store.View(func(st *model.State) error {
-			for _, sn := range st.Subnets {
+			for _, sn := range subnets {
 				out = append(out, toNeutronSubnet(st, sn))
 			}
 			return nil
@@ -173,12 +165,7 @@ func (s *Server) handleNeutronSubnets(w http.ResponseWriter, r *http.Request) {
 		if id == "" {
 			id = req.Subnet.Name
 		}
-		var out *model.Subnet
-		err := s.Store.Update(func(st *model.State) error {
-			var err error
-			out, err = CreateSubnetWithRouteTable(st, id, req.Subnet.NetworkID, req.Subnet.Name, req.Subnet.CIDR, "")
-			return err
-		})
+		out, err := s.service(r).CreateSubnet(id, req.Subnet.NetworkID, req.Subnet.Name, req.Subnet.CIDR, "")
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -195,23 +182,16 @@ func (s *Server) handleNeutronSubnet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	switch r.Method {
 	case http.MethodGet:
-		var out neutronSubnet
-		err := s.Store.View(func(st *model.State) error {
-			sn, ok := st.Subnets[id]
-			if !ok {
-				return fmt.Errorf("%w: subnet %q", ErrNotFound, id)
-			}
-			out = toNeutronSubnet(st, sn)
-			return nil
-		})
+		sn, err := s.service(r).GetSubnet(id)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
+		var out neutronSubnet
+		_ = s.Store.View(func(st *model.State) error { out = toNeutronSubnet(st, sn); return nil })
 		writeJSON(w, http.StatusOK, map[string]any{"subnet": out})
 	case http.MethodDelete:
-		err := s.Store.Update(func(st *model.State) error { return DeleteSubnet(st, id) })
-		if err != nil {
+		if err := s.service(r).DeleteSubnet(id); err != nil {
 			writeServiceError(w, err)
 			return
 		}
@@ -248,13 +228,15 @@ func toNeutronPort(p *model.Port) neutronPort {
 func (s *Server) handleNeutronPorts(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		var out []neutronPort
-		_ = s.Store.View(func(st *model.State) error {
-			for _, p := range st.Ports {
-				out = append(out, toNeutronPort(p))
-			}
-			return nil
-		})
+		ports, err := s.service(r).ListPorts()
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		out := make([]neutronPort, 0, len(ports))
+		for _, p := range ports {
+			out = append(out, toNeutronPort(p))
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ports": out})
 	case http.MethodPost:
 		var req struct {
@@ -295,13 +277,8 @@ func (s *Server) handleNeutronPorts(w http.ResponseWriter, r *http.Request) {
 		if v, ok := req.Port.Profile["bridge"].(string); ok {
 			binding.Bridge = v
 		}
-		var out *model.Port
-		err := s.Store.Update(func(st *model.State) error {
-			var err error
-			out, err = CreatePort(st, PortRequest{
-				ID: req.Port.ID, Name: req.Port.Name, Subnet: subnetID, IP: ip, MAC: req.Port.MAC, Binding: binding,
-			})
-			return err
+		out, err := s.service(r).CreatePort(PortRequest{
+			ID: req.Port.ID, Name: req.Port.Name, Subnet: subnetID, IP: ip, MAC: req.Port.MAC, Binding: binding,
 		})
 		if err != nil {
 			writeServiceError(w, err)
@@ -317,23 +294,14 @@ func (s *Server) handleNeutronPort(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	switch r.Method {
 	case http.MethodGet:
-		var out *model.Port
-		err := s.Store.View(func(st *model.State) error {
-			p, ok := st.Ports[id]
-			if !ok {
-				return fmt.Errorf("%w: port %q", ErrNotFound, id)
-			}
-			out = p
-			return nil
-		})
+		out, err := s.service(r).GetPort(id)
 		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"port": toNeutronPort(out)})
 	case http.MethodDelete:
-		err := s.Store.Update(func(st *model.State) error { return DeletePort(st, id) })
-		if err != nil {
+		if err := s.service(r).DeletePort(id); err != nil {
 			writeServiceError(w, err)
 			return
 		}

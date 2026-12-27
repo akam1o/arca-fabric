@@ -6,7 +6,30 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を同じ VPC に接続�
 
 **v1.2.0** では VPC ごとに DNS プロバイダを選べます。既定の `arca-dns` に加え、AWS Route 53、Cloudflare DNS、Google Cloud DNS に対応しています。
 
-## ダウンロード（Linux x86_64）
+## Debian 13 (amd64)
+
+[GitHub Releases](https://github.com/akam1o/arca-fabric/releases/latest) から必要な `.deb` と `SHA256SUMS-deb` を空のディレクトリに保存します。コントローラと CLI を導入する例です。
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS-deb &&
+  sudo apt install ./arca-fabric-controller_*_amd64.deb ./arca-fabric-cli_*_amd64.deb
+sudoedit /etc/arca-fabric/controller.env
+sudo systemctl enable --now arca-fabric-controller
+```
+
+起動前に、各サービスで共有する推測困難な `FABRIC_TOKEN` を設定してください。コントローラの初期設定はローカル接続専用です。別ノードから接続する場合は `FABRIC_LISTEN` に管理用アドレスを指定し、各エージェントの `FABRIC_CONTROLLER` に接続先を設定します。
+
+| パッケージ | 設定・配置先 |
+| --- | --- |
+| `arca-fabric-controller` | `/etc/arca-fabric/controller.env` |
+| `arca-fabric-cli` | `/usr/bin/fabricctl` |
+| `arca-fabric-agent` | VPP と iproute2 を別途導入し、`/etc/arca-fabric/agent.env` に `FABRIC_NODE` と `FABRIC_UNDERLAY_IF` を設定 |
+| `arca-fabric-router-agent` | arca-router 上の `/etc/arca-fabric/router-agent.env` に外部アドレス、ゲートウェイ、NAT プールを設定 |
+| `arca-fabric-cni` | `/opt/cni/bin/fabric-cni` に配置。`/usr/share/doc/arca-fabric-cni/10-arca-fabric.conf.example` を参考にランタイムを設定 |
+
+サービス名はパッケージ名と同じです。設定後に各サービスを有効化し、更新後は手動で再起動してください。`apt remove` は設定を保持し、`apt purge` はパッケージの設定を削除します。コントローラの状態データは残ります。手動導入から移行する場合は、優先される `/etc/systemd/system` の既存ユニットを確認してください。
+
+## tar.gz（Linux x86_64）
 
 [v1.2.0 のバイナリをダウンロード](https://github.com/akam1o/arca-fabric/releases/download/v1.2.0/arca-fabric-v1.2.0-linux-amd64.tar.gz) · [SHA256SUMS](https://github.com/akam1o/arca-fabric/releases/download/v1.2.0/SHA256SUMS) · [リリース一覧](https://github.com/akam1o/arca-fabric/releases)
 

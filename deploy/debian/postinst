@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    if [ "$DPKG_MAINTSCRIPT_PACKAGE" = arca-fabric-controller ]; then
+        getent group arca-fabric >/dev/null || groupadd --system arca-fabric
+        id arca-fabric >/dev/null 2>&1 || useradd --system --gid arca-fabric \
+            --home-dir /var/lib/arca-fabric --shell /usr/sbin/nologin arca-fabric
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+    fi
+fi

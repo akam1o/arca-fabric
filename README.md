@@ -6,7 +6,30 @@ arca-fabric is a self-hosted networking platform that connects KVM virtual machi
 
 **v1.2.0** adds per-VPC DNS provider selection. Choose the default `arca-dns` or configure AWS Route 53, Cloudflare DNS, or Google Cloud DNS.
 
-## Download (Linux x86_64)
+## Debian 13 (amd64)
+
+Download the `.deb` files you need and `SHA256SUMS-deb` from [GitHub Releases](https://github.com/akam1o/arca-fabric/releases/latest) into an empty directory. For a controller with the CLI:
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS-deb &&
+  sudo apt install ./arca-fabric-controller_*_amd64.deb ./arca-fabric-cli_*_amd64.deb
+sudoedit /etc/arca-fabric/controller.env
+sudo systemctl enable --now arca-fabric-controller
+```
+
+Set a strong shared `FABRIC_TOKEN` before starting services. The controller listens on localhost by default. For remote agents, set `FABRIC_LISTEN` to a reachable management address and configure `FABRIC_CONTROLLER` on each agent.
+
+| Package | Setup |
+| --- | --- |
+| `arca-fabric-controller` | `/etc/arca-fabric/controller.env` |
+| `arca-fabric-cli` | `/usr/bin/fabricctl` |
+| `arca-fabric-agent` | Install VPP and iproute2 separately. Set `FABRIC_NODE` and `FABRIC_UNDERLAY_IF` in `/etc/arca-fabric/agent.env`. |
+| `arca-fabric-router-agent` | Configure the outside address, gateway and NAT pool in `/etc/arca-fabric/router-agent.env` on arca-router. |
+| `arca-fabric-cni` | Plugin: `/opt/cni/bin/fabric-cni`. Adapt `/usr/share/doc/arca-fabric-cni/10-arca-fabric.conf.example` for your runtime. |
+
+Services use their package names. Enable each after configuration. Restart running services manually after upgrades. `apt remove` keeps configuration; `apt purge` removes packaged configuration but preserves controller state. Check for existing manual units in `/etc/systemd/system` before migrating, as they override packaged units.
+
+## Tarball (Linux x86_64)
 
 [Download v1.2.0 binaries](https://github.com/akam1o/arca-fabric/releases/download/v1.2.0/arca-fabric-v1.2.0-linux-amd64.tar.gz) · [SHA256SUMS](https://github.com/akam1o/arca-fabric/releases/download/v1.2.0/SHA256SUMS) · [All releases](https://github.com/akam1o/arca-fabric/releases)
 

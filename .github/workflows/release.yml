@@ -1,0 +1,51 @@
+name: Linux release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - run: make test
+      - name: Build Linux amd64 binaries and packages
+        run: |
+          tag=v0.0.0
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          CGO_ENABLED=0 GOFLAGS=-trimpath make build
+          sh scripts/build-debs.sh "${tag#v}-1"
+          tar czf "dist/arca-fabric-$tag-linux-amd64.tar.gz" bin
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+      - name: Verify packages on Debian 13
+        run: docker run --rm -v "$PWD:/src:ro" -w /src debian:13-slim sh scripts/test-debs.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-amd64
+          path: dist/
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-amd64
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "arca-fabric $GITHUB_REF_NAME" \
+            --notes "Debian 13 amd64: download the .deb files for your roles and SHA256SUMS-deb. See [installation](https://github.com/$GITHUB_REPOSITORY#debian-13-amd64)."

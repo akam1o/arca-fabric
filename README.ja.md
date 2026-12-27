@@ -8,7 +8,7 @@ arca-fabric は、KVM 仮想マシンと Kubernetes Pod を収容するための
 
 ## 現在の状態: v1.1.0
 
-全範囲と既知の制限は [v1.1.0 リリースノート](docs/release-v1.1.0.ja.md)、運用基盤は [v1.0.0 リリースノート](docs/release-v1.0.0.ja.md) を参照してください。v1.1 の計画は [v1.1 ロードマップ](docs/roadmap-v1.1.ja.md) にあります。
+全範囲と既知の制限は [v1.1.0 リリースノート](docs/release-v1.1.0.ja.md)、運用基盤は [v1.0.0 リリースノート](docs/release-v1.0.0.ja.md) を参照してください。v1.1 の計画は [v1.1 ロードマップ](docs/roadmap-v1.1.ja.md)、次のマイルストーン案は [v1.2 DNS プロバイダロードマップ](docs/roadmap-v1.2.ja.md) にあります。
 
 ## 機能
 

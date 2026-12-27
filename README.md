@@ -359,6 +359,17 @@ fabricctl credential delete cred-a
 
 Tenant credentials only see and mutate their own tenant's VPCs, subnets, ports, security groups, route tables, gateways, floating IPs, and peerings. Audit entries record the acting credential, role, tenant, and `X-Request-ID`.
 
+### Private DNS integration (`arca-dns`)
+
+VPCs may set `dns_zone` and `dns_reverse_zone`; ports may set `dns_name`. When the controller is started with `--dns-url <arca-dns URL>` (and `--dns-api-key` or `ARCA_DNS_API_KEY`), it reconciles an outbox of A/PTR records to `arca-dns`, triggered by mutations and periodically (`--dns-interval`, `--dns-ttl`). Fabric-created zones are removed when the VPC is deleted; pre-existing zones are preserved and only Fabric-managed records are removed. `arca-dns` outages leave records `pending` without rolling back ports or forwarding, and `GET /v1/dns/status` / `fabricctl dns status` expose the state.
+
+```bash
+fabricctl vpc create vpc-a --tenant t1 --cidr 10.40.0.0/16 \
+  --dns-zone vpc-a.internal. --dns-reverse-zone 1.40.10.in-addr.arpa.
+fabricctl port create web --subnet sub-a --ip 10.40.1.10 --node node1 --dns-name web
+fabricctl dns status
+```
+
 For HTTPS/mTLS, start the controller with `--tls-cert`, `--tls-key`, and optionally `--tls-client-ca` to require client certificates. Clients accept `--tls-ca`, `--tls-cert`, `--tls-key` (or `FABRIC_TLS_CA`/`FABRIC_TLS_CERT`/`FABRIC_TLS_KEY`; `fabric-cni` also accepts `tlsCA`/`tlsCert`/`tlsKey` in its config). The controller `--follow` client accepts `--tls-ca`, `--tls-client-cert`, `--tls-client-key`.
 
 | Method | Path | Purpose |
@@ -368,6 +379,7 @@ For HTTPS/mTLS, start the controller with `--tls-cert`, `--tls-key`, and optiona
 | GET | `/v1/audit` | Recent mutation audit entries (`?limit=N`, admin only) |
 | POST/GET | `/v1/credentials` | Create/list API credentials (admin only) |
 | POST, DELETE | `/v1/credentials/{id}/rotate`, `/v1/credentials/{id}` | Rotate/revoke credentials (admin only) |
+| GET | `/v1/dns/status` | Private DNS outbox/zone convergence status (admin only) |
 | POST/GET | `/v1/nodes` | Register/list compute nodes |
 | GET | `/v1/nodes/{node}/desired` | Node-local desired state |
 | POST | `/v1/nodes/{node}/status` | Agent applied revision and status |

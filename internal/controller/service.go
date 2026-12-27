@@ -176,6 +176,10 @@ func DeleteTenant(st *model.State, id string) error {
 }
 
 func CreateVPC(st *model.State, id, tenantID, name, cidr string) (*model.VPC, error) {
+	return CreateVPCWithDNS(st, id, tenantID, name, cidr, "", "")
+}
+
+func CreateVPCWithDNS(st *model.State, id, tenantID, name, cidr, dnsZone, dnsReverseZone string) (*model.VPC, error) {
 	if err := validateName("vpc", id); err != nil {
 		return nil, err
 	}
@@ -196,6 +200,22 @@ func CreateVPC(st *model.State, id, tenantID, name, cidr string) (*model.VPC, er
 	if p.Bits() < 8 || p.Bits() > 28 {
 		return nil, fmt.Errorf("%w: VPC prefix must be /8../28", ErrInvalid)
 	}
+	dnsZone, err = NormalizeDNSZone(dnsZone)
+	if err != nil {
+		return nil, err
+	}
+	dnsReverseZone, err = NormalizeDNSZone(dnsReverseZone)
+	if err != nil {
+		return nil, err
+	}
+	for _, existing := range st.VPCs {
+		if dnsZone != "" && existing.DNSZone == dnsZone {
+			return nil, fmt.Errorf("%w: DNS zone %s is already used by vpc %q", ErrConflict, dnsZone, existing.ID)
+		}
+		if dnsReverseZone != "" && existing.DNSReverseZone == dnsReverseZone {
+			return nil, fmt.Errorf("%w: DNS reverse zone %s is already used by vpc %q", ErrConflict, dnsReverseZone, existing.ID)
+		}
+	}
 	if name == "" {
 		name = id
 	}
@@ -203,13 +223,15 @@ func CreateVPC(st *model.State, id, tenantID, name, cidr string) (*model.VPC, er
 	st.NextVRF++
 	now := time.Now().UTC()
 	v := &model.VPC{
-		ID:           id,
-		TenantID:     tenantID,
-		Name:         name,
-		CIDR:         p.String(),
-		VRFID:        vrfID,
-		RouteTableID: mainRT,
-		CreatedAt:    now,
+		ID:             id,
+		TenantID:       tenantID,
+		Name:           name,
+		CIDR:           p.String(),
+		VRFID:          vrfID,
+		RouteTableID:   mainRT,
+		DNSZone:        dnsZone,
+		DNSReverseZone: dnsReverseZone,
+		CreatedAt:      now,
 	}
 	st.VPCs[id] = v
 	st.RouteTables[mainRT] = &model.RouteTable{
@@ -696,6 +718,7 @@ type PortRequest struct {
 	Subnet           string        `json:"subnet_id"`
 	IP               string        `json:"ip,omitempty"`
 	MAC              string        `json:"mac,omitempty"`
+	DNSName          string        `json:"dns_name,omitempty"`
 	Binding          model.Binding `json:"binding"`
 	SecurityGroupIDs []string      `json:"security_groups,omitempty"`
 }
@@ -807,6 +830,33 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 	if err != nil {
 		return nil, err
 	}
+	dnsName := strings.ToLower(strings.TrimSpace(req.DNSName))
+	if dnsName != "" {
+		if vpc.DNSZone == "" {
+			return nil, fmt.Errorf("%w: dns_name requires the VPC to have a dns_zone", ErrInvalid)
+		}
+		if _, err := validateDNSRelativeName(dnsName); err != nil {
+			return nil, err
+		}
+		fqdn, err := PortFQDN(vpc.DNSZone, dnsName)
+		if err != nil {
+			return nil, err
+		}
+		for _, existing := range st.Ports {
+			if existing.VPCID != vpc.ID || existing.DNSName == "" {
+				continue
+			}
+			efqdn, _ := PortFQDN(vpc.DNSZone, existing.DNSName)
+			if efqdn == fqdn {
+				return nil, fmt.Errorf("%w: DNS name %s is already used by port %q", ErrConflict, fqdn, existing.ID)
+			}
+		}
+		if vpc.DNSReverseZone != "" {
+			if _, err := PTRFQDN(ip.String(), vpc.DNSReverseZone); err != nil {
+				return nil, err
+			}
+		}
+	}
 	tapID := st.NextTapID
 	st.NextTapID++
 	if req.Binding.Type == "netns" && req.Binding.NetNS == "" {
@@ -823,6 +873,7 @@ func CreatePort(st *model.State, req PortRequest) (*model.Port, error) {
 		SubnetID:         subnet.ID,
 		IP:               ip.String(),
 		MAC:              mac,
+		DNSName:          dnsName,
 		TapID:            tapID,
 		SecurityGroupIDs: sgIDs,
 		Binding:          req.Binding,

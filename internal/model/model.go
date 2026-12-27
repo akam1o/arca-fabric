@@ -31,6 +31,38 @@ type State struct {
 	Peerings       map[string]*Peering       `json:"peerings"`
 	FloatingIPs    map[string]*FloatingIP    `json:"floating_ips"`
 	EVPN           *EVPNConfig               `json:"evpn,omitempty"`
+	DNS            *DNSState                 `json:"dns,omitempty"`
+}
+
+// DNSState is the controller-side outbox and status for arca-dns integration.
+type DNSState struct {
+	Records    map[string]*DNSRecordState `json:"records,omitempty"`
+	Zones      map[string]*DNSZoneState   `json:"zones,omitempty"`
+	LastSyncAt time.Time                  `json:"last_sync_at,omitempty"`
+	LastError  string                     `json:"last_error,omitempty"`
+}
+
+type DNSRecordState struct {
+	Key       string    `json:"key"`
+	Zone      string    `json:"zone"`
+	Name      string    `json:"name"`
+	Type      string    `json:"type"`
+	TTL       uint32    `json:"ttl"`
+	Value     string    `json:"value"`
+	PortID    string    `json:"port_id,omitempty"`
+	VPCID     string    `json:"vpc_id,omitempty"`
+	Status    string    `json:"status"`
+	Message   string    `json:"message,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type DNSZoneState struct {
+	Zone       string    `json:"zone"`
+	VPCID      string    `json:"vpc_id,omitempty"`
+	Created    bool      `json:"created,omitempty"`
+	Status     string    `json:"status"`
+	Message    string    `json:"message,omitempty"`
+	LastSyncAt time.Time `json:"last_sync_at,omitempty"`
 }
 
 type FloatingIP struct {
@@ -98,13 +130,15 @@ type Credential struct {
 }
 
 type VPC struct {
-	ID           string    `json:"id"`
-	TenantID     string    `json:"tenant_id"`
-	Name         string    `json:"name"`
-	CIDR         string    `json:"cidr"`
-	VRFID        int       `json:"vrf_id"`
-	RouteTableID string    `json:"route_table_id"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID             string    `json:"id"`
+	TenantID       string    `json:"tenant_id"`
+	Name           string    `json:"name"`
+	CIDR           string    `json:"cidr"`
+	VRFID          int       `json:"vrf_id"`
+	RouteTableID   string    `json:"route_table_id"`
+	DNSZone        string    `json:"dns_zone,omitempty"`
+	DNSReverseZone string    `json:"dns_reverse_zone,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 type Subnet struct {
@@ -142,6 +176,7 @@ type Port struct {
 	SubnetID         string    `json:"subnet_id"`
 	IP               string    `json:"ip"`
 	MAC              string    `json:"mac"`
+	DNSName          string    `json:"dns_name,omitempty"`
 	TapID            int       `json:"tap_id"`
 	SecurityGroupIDs []string  `json:"security_group_ids,omitempty"`
 	Binding          Binding   `json:"binding"`

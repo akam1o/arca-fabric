@@ -359,6 +359,17 @@ fabricctl credential delete cred-a
 
 テナント資格情報は自テナントの VPC、Subnet、Port、Security Group、Route Table、Gateway、Floating IP、Peering のみ閲覧・変更できます。監査エントリには操作した資格情報、ロール、テナント、`X-Request-ID` が記録されます。
 
+### プライベート DNS 連携（`arca-dns`）
+
+VPC に `dns_zone` と `dns_reverse_zone`、Port に `dns_name` を設定できます。コントローラを `--dns-url <arca-dns URL>`（と `--dns-api-key` または `ARCA_DNS_API_KEY`）で起動すると、A／PTR レコードのアウトボックスを変更時と定期（`--dns-interval`、`--dns-ttl`）に `arca-dns` へ同期します。Fabric が作成したゾーンは VPC 削除時に削除し、既存ゾーンは保持して Fabric 管理レコードだけを削除します。`arca-dns` 停止中はレコードを `pending` のままにし、Port や転送をロールバックしません。状態は `GET /v1/dns/status` と `fabricctl dns status` で確認できます。
+
+```bash
+fabricctl vpc create vpc-a --tenant t1 --cidr 10.40.0.0/16 \
+  --dns-zone vpc-a.internal. --dns-reverse-zone 1.40.10.in-addr.arpa.
+fabricctl port create web --subnet sub-a --ip 10.40.1.10 --node node1 --dns-name web
+fabricctl dns status
+```
+
 HTTPS／mTLS は、コントローラに `--tls-cert`、`--tls-key`、必要ならクライアント証明書を要求する `--tls-client-ca` を指定して有効化します。クライアントは `--tls-ca`、`--tls-cert`、`--tls-key`（または `FABRIC_TLS_CA`／`FABRIC_TLS_CERT`／`FABRIC_TLS_KEY`、`fabric-cni` は設定ファイルの `tlsCA`／`tlsCert`／`tlsKey` も可）を受け付けます。コントローラの `--follow` クライアントは `--tls-ca`、`--tls-client-cert`、`--tls-client-key` を使用します。
 
 | Method | Path | 用途 |
@@ -368,6 +379,7 @@ HTTPS／mTLS は、コントローラに `--tls-cert`、`--tls-key`、必要な�
 | GET | `/v1/audit` | 最近の変更操作の監査ログ（`?limit=N`、admin のみ） |
 | POST/GET | `/v1/credentials` | API 資格情報の作成・一覧（admin のみ） |
 | POST, DELETE | `/v1/credentials/{id}/rotate`, `/v1/credentials/{id}` | 資格情報のローテーション・失効（admin のみ） |
+| GET | `/v1/dns/status` | プライベート DNS のアウトボックス／ゾーン収束状態（admin のみ） |
 | POST/GET | `/v1/nodes` | Compute ノードの登録・一覧 |
 | GET | `/v1/nodes/{node}/desired` | ノードごとの目標状態 |
 | POST | `/v1/nodes/{node}/status` | エージェントの適用リビジョンと状態 |

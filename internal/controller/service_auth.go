@@ -240,6 +240,10 @@ func (s *Service) DeleteTenant(id string) error {
 // --- VPCs ---
 
 func (s *Service) CreateVPC(id, tenantID, name, cidr string) (*model.VPC, error) {
+	return s.CreateVPCWithDNS(id, tenantID, name, cidr, "", "")
+}
+
+func (s *Service) CreateVPCWithDNS(id, tenantID, name, cidr, dnsZone, dnsReverseZone string) (*model.VPC, error) {
 	if s.Principal.IsTenant() {
 		if tenantID == "" {
 			tenantID = s.Principal.TenantID
@@ -251,7 +255,7 @@ func (s *Service) CreateVPC(id, tenantID, name, cidr string) (*model.VPC, error)
 	var out *model.VPC
 	err := s.Store.Update(func(st *model.State) error {
 		var err error
-		out, err = CreateVPC(st, id, tenantID, name, cidr)
+		out, err = CreateVPCWithDNS(st, id, tenantID, name, cidr, dnsZone, dnsReverseZone)
 		return err
 	})
 	return out, err
@@ -745,6 +749,23 @@ func (s *Service) DeletePeering(id string) error {
 		}
 		return DeletePeering(st, id)
 	})
+}
+
+func (s *Service) DNSStatus() (*model.DNSState, error) {
+	if err := s.Principal.requireAdmin(); err != nil {
+		return nil, err
+	}
+	var out *model.DNSState
+	err := s.Store.View(func(st *model.State) error {
+		if st.DNS == nil {
+			out = &model.DNSState{}
+			return nil
+		}
+		copied := *st.DNS
+		out = &copied
+		return nil
+	})
+	return out, err
 }
 
 // --- credentials ---

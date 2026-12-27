@@ -149,6 +149,8 @@ func run(c *client, resource, action string, args []string) error {
 		return runPeering(c, action, args)
 	case "floating-ip", "fip":
 		return runFloatingIP(c, action, args)
+	case "dns":
+		return runDNS(c, action, args)
 	default:
 		return fmt.Errorf("unknown resource %q", resource)
 	}
@@ -559,6 +561,15 @@ func runTenant(c *client, action string, args []string) error {
 	}
 }
 
+func runDNS(c *client, action string, args []string) error {
+	switch action {
+	case "status":
+		return c.print(http.MethodGet, "/v1/dns/status", nil)
+	default:
+		return fmt.Errorf("unknown dns action %q", action)
+	}
+}
+
 func runCredential(c *client, action string, args []string) error {
 	switch action {
 	case "list":
@@ -608,14 +619,23 @@ func runVPC(c *client, action string, args []string) error {
 		tenant := fs.String("tenant", "", "tenant id")
 		cidr := fs.String("cidr", "", "IPv4 CIDR")
 		name := fs.String("name", "", "display name")
+		dnsZone := fs.String("dns-zone", "", "private DNS zone for the VPC (e.g. vpc-a.internal.)")
+		dnsReverse := fs.String("dns-reverse-zone", "", "reverse DNS zone for PTR records (e.g. 1.40.10.in-addr.arpa.)")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
 		if len(pos) != 1 || *tenant == "" || *cidr == "" {
-			return fmt.Errorf("usage: fabricctl vpc create <id> --tenant <tenant> --cidr <cidr> [--name NAME]")
+			return fmt.Errorf("usage: fabricctl vpc create <id> --tenant <tenant> --cidr <cidr> [--name NAME] [--dns-zone ZONE] [--dns-reverse-zone ZONE]")
 		}
-		return c.print(http.MethodPost, "/v1/vpcs", map[string]any{"id": pos[0], "tenant_id": *tenant, "cidr": *cidr, "name": *name})
+		body := map[string]any{"id": pos[0], "tenant_id": *tenant, "cidr": *cidr, "name": *name}
+		if *dnsZone != "" {
+			body["dns_zone"] = *dnsZone
+		}
+		if *dnsReverse != "" {
+			body["dns_reverse_zone"] = *dnsReverse
+		}
+		return c.print(http.MethodPost, "/v1/vpcs", body)
 	case "delete":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: fabricctl vpc delete <id>")
@@ -694,6 +714,7 @@ func runPort(c *client, action string, args []string) error {
 		netns := fs.String("netns", "", "network namespace name for type=netns")
 		bridge := fs.String("bridge", "", "Linux bridge to attach a kvm host TAP to")
 		hostIP := fs.String("host-ip", "", "CIDR address to assign to a kvm host TAP")
+		dnsName := fs.String("dns-name", "", "DNS hostname for the port within the VPC DNS zone")
 		var hostRoutes stringList
 		fs.Var(&hostRoutes, "host-route", "host route cidr=gateway for a kvm host TAP (repeatable)")
 		var vppRoutes stringList
@@ -731,9 +752,13 @@ func runPort(c *client, action string, args []string) error {
 				}
 			}
 		}
-		return c.print(http.MethodPost, "/v1/ports", map[string]any{
+		body := map[string]any{
 			"id": pos[0], "name": *name, "subnet_id": *subnet, "ip": *ip, "mac": *mac, "binding": binding, "security_groups": sgIDs,
-		})
+		}
+		if *dnsName != "" {
+			body["dns_name"] = *dnsName
+		}
+		return c.print(http.MethodPost, "/v1/ports", body)
 	default:
 		return fmt.Errorf("unknown port action %q", action)
 	}

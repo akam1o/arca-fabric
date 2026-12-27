@@ -19,6 +19,7 @@ type Server struct {
 	DisableSharedToken bool
 	Mux                *http.ServeMux
 	Audit              *AuditLog
+	OnMutation         func()
 	metricsMu          sync.Mutex
 	reqCounts          map[string]int64
 }
@@ -112,6 +113,7 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /v2.0/ports/{id}", s.handleNeutronPort)
 	s.Mux.HandleFunc("DELETE /v2.0/ports/{id}", s.handleNeutronPort)
 
+	s.Mux.HandleFunc("GET /v1/dns/status", s.handleDNSStatus)
 	s.Mux.HandleFunc("GET /v1/state", s.handleState)
 }
 
@@ -145,6 +147,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	s.recordRequest(r, status, start)
+	if s.OnMutation != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && status >= 200 && status < 300 {
+		s.OnMutation()
+	}
 }
 
 func (s *Server) service(r *http.Request) *Service {
@@ -327,10 +332,12 @@ func (s *Server) handleDeleteCredential(w http.ResponseWriter, r *http.Request) 
 }
 
 type createVPCReq struct {
-	ID       string `json:"id"`
-	TenantID string `json:"tenant_id"`
-	Name     string `json:"name"`
-	CIDR     string `json:"cidr"`
+	ID             string `json:"id"`
+	TenantID       string `json:"tenant_id"`
+	Name           string `json:"name"`
+	CIDR           string `json:"cidr"`
+	DNSZone        string `json:"dns_zone,omitempty"`
+	DNSReverseZone string `json:"dns_reverse_zone,omitempty"`
 }
 
 func (s *Server) handleCreateVPC(w http.ResponseWriter, r *http.Request) {
@@ -339,7 +346,7 @@ func (s *Server) handleCreateVPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out, err := s.service(r).CreateVPC(req.ID, req.TenantID, req.Name, req.CIDR)
+	out, err := s.service(r).CreateVPCWithDNS(req.ID, req.TenantID, req.Name, req.CIDR, req.DNSZone, req.DNSReverseZone)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -737,6 +744,15 @@ func (s *Server) handleSetEVPN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": req.Enabled, "asn": asn})
+}
+
+func (s *Server) handleDNSStatus(w http.ResponseWriter, r *http.Request) {
+	out, err := s.service(r).DNSStatus()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {

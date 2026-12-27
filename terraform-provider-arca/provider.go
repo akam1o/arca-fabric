@@ -104,6 +104,12 @@ func resourceVPC() *schema.Resource {
 	return &schema.Resource{
 		CreateContext: func(ctx context.Context, d *schema.ResourceData, m any) diag.Diagnostics {
 			body := map[string]any{"id": d.Get("name"), "tenant_id": d.Get("tenant_id"), "name": d.Get("name"), "cidr": d.Get("cidr")}
+			if v := d.Get("dns_zone").(string); v != "" {
+				body["dns_zone"] = v
+			}
+			if v := d.Get("dns_reverse_zone").(string); v != "" {
+				body["dns_reverse_zone"] = v
+			}
 			var out struct {
 				ID           string `json:"id"`
 				VRFID        int    `json:"vrf_id"`
@@ -142,11 +148,13 @@ func resourceVPC() *schema.Resource {
 			return nil
 		},
 		Schema: map[string]*schema.Schema{
-			"name":           {Type: schema.TypeString, Required: true, ForceNew: true},
-			"tenant_id":      {Type: schema.TypeString, Required: true, ForceNew: true},
-			"cidr":           {Type: schema.TypeString, Required: true, ForceNew: true},
-			"vrf_id":         {Type: schema.TypeInt, Computed: true},
-			"route_table_id": {Type: schema.TypeString, Computed: true},
+			"name":             {Type: schema.TypeString, Required: true, ForceNew: true},
+			"tenant_id":        {Type: schema.TypeString, Required: true, ForceNew: true},
+			"cidr":             {Type: schema.TypeString, Required: true, ForceNew: true},
+			"dns_zone":         {Type: schema.TypeString, Optional: true, ForceNew: true},
+			"dns_reverse_zone": {Type: schema.TypeString, Optional: true, ForceNew: true},
+			"vrf_id":           {Type: schema.TypeInt, Computed: true},
+			"route_table_id":   {Type: schema.TypeString, Computed: true},
 		},
 	}
 }
@@ -223,6 +231,9 @@ func resourcePort() *schema.Resource {
 				binding["vpp_routes"] = v.([]any)
 			}
 			body := map[string]any{"id": d.Get("name"), "name": d.Get("name"), "subnet_id": d.Get("subnet_id"), "ip": d.Get("ip"), "mac": d.Get("mac"), "binding": binding}
+			if v := d.Get("dns_name").(string); v != "" {
+				body["dns_name"] = v
+			}
 			if v, ok := d.GetOk("security_groups"); ok {
 				body["security_groups"] = v.(*schema.Set).List()
 			}
@@ -273,6 +284,7 @@ func resourcePort() *schema.Resource {
 			"host_ip":         {Type: schema.TypeString, Optional: true, ForceNew: true},
 			"host_routes":     {Type: schema.TypeList, Optional: true, Elem: &schema.Schema{Type: schema.TypeString}, ForceNew: true},
 			"vpp_routes":      {Type: schema.TypeList, Optional: true, Elem: &schema.Schema{Type: schema.TypeString}, ForceNew: true},
+			"dns_name":        {Type: schema.TypeString, Optional: true, ForceNew: true},
 			"ip":              {Type: schema.TypeString, Optional: true, Computed: true, ForceNew: true},
 			"mac":             {Type: schema.TypeString, Optional: true, Computed: true, ForceNew: true},
 			"security_groups": {Type: schema.TypeSet, Optional: true, Elem: &schema.Schema{Type: schema.TypeString}, ForceNew: true},

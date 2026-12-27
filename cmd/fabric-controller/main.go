@@ -18,6 +18,7 @@ import (
 
 	"github.com/akam1o/arca-fabric/internal/controller"
 	"github.com/akam1o/arca-fabric/internal/ctrlurl"
+	"github.com/akam1o/arca-fabric/internal/dnsclient"
 	"github.com/akam1o/arca-fabric/internal/tlsutil"
 )
 
@@ -46,6 +47,13 @@ func main() {
 		tlsCA           = flag.String("tls-ca", "", "CA bundle for verifying the primary controller during --follow")
 		tlsClientCert   = flag.String("tls-client-cert", "", "client certificate for --follow")
 		tlsClientKey    = flag.String("tls-client-key", "", "client private key for --follow")
+		dnsURL          = flag.String("dns-url", "", "arca-dns controller API URL (empty disables DNS integration)")
+		dnsAPIKey       = flag.String("dns-api-key", os.Getenv("ARCA_DNS_API_KEY"), "arca-dns admin API key")
+		dnsInterval     = flag.Duration("dns-interval", 2*time.Second, "DNS outbox reconcile interval")
+		dnsTTL          = flag.Uint("dns-ttl", 60, "TTL for DNS records created from ports")
+		dnsTLSCA        = flag.String("dns-tls-ca", os.Getenv("ARCA_DNS_TLS_CA"), "CA bundle for verifying arca-dns")
+		dnsTLSCert      = flag.String("dns-tls-cert", os.Getenv("ARCA_DNS_TLS_CERT"), "client certificate for arca-dns mTLS")
+		dnsTLSKey       = flag.String("dns-tls-key", os.Getenv("ARCA_DNS_TLS_KEY"), "client private key for arca-dns mTLS")
 	)
 	flag.Parse()
 
@@ -90,6 +98,25 @@ func main() {
 	api := controller.NewServer(store, *token)
 	api.DisableSharedToken = *disableShared
 	api.Audit = auditLog
+	var dnsReconciler *controller.DNSReconciler
+	if *dnsURL != "" {
+		dnsTLS, err := tlsutil.ClientConfig(*dnsTLSCA, *dnsTLSCert, *dnsTLSKey)
+		if err != nil {
+			log.Fatalf("dns tls config: %v", err)
+		}
+		dnsHTTP := &http.Client{Timeout: 10 * time.Second}
+		if dnsTLS != nil {
+			dnsHTTP.Transport = &http.Transport{TLSClientConfig: dnsTLS}
+		}
+		dnsReconciler = controller.NewDNSReconciler(store, dnsclient.New(*dnsURL, *dnsAPIKey, dnsHTTP), uint32(*dnsTTL))
+		dnsReconciler.Logf = log.Printf
+		api.OnMutation = dnsReconciler.Trigger
+	}
+	startDNS := func(ctx context.Context) {
+		if dnsReconciler != nil {
+			go dnsReconciler.Run(ctx, *dnsInterval)
+		}
+	}
 	stateDesc := "state=" + *state
 	if *database != "" {
 		stateDesc = "database=postgres"
@@ -134,6 +161,7 @@ func main() {
 					return err
 				}
 			}
+			startDNS(leaderCtx)
 			return serveAPI(leaderCtx, *listen, api, stateDesc, serverTLS)
 		})
 		if err != nil && !errors.Is(err, context.Canceled) {
@@ -162,6 +190,7 @@ func main() {
 		}
 		log.Printf("arca-fabric controller promoted from standby (state revision synced)")
 	}
+	startDNS(ctx)
 	if err := serveAPI(ctx, *listen, api, stateDesc, serverTLS); err != nil {
 		log.Fatal(err)
 	}

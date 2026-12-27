@@ -359,6 +359,36 @@ func (s *Store) ReplaceIfChanged(st *model.State) (bool, error) {
 	return true, nil
 }
 
+// UpdateDNS applies a status/outbox update without advancing the desired-state
+// revision, so DNS convergence does not trigger agent reconciliation.
+func (s *Store) UpdateDNS(fn func(*model.State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clone, err := cloneState(s.state)
+	if err != nil {
+		return err
+	}
+	if err := fn(clone); err != nil {
+		return err
+	}
+	cur, err := json.Marshal(s.state)
+	if err != nil {
+		return err
+	}
+	next, err := json.Marshal(clone)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(cur, next) {
+		return nil
+	}
+	if err := s.persist(clone); err != nil {
+		return err
+	}
+	s.state = clone
+	return nil
+}
+
 // UpdateStatus records agent health without advancing the desired-state revision.
 func (s *Store) UpdateStatus(node string, status model.NodeStatus) error {
 	s.mu.Lock()

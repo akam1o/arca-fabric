@@ -29,8 +29,27 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 				"gateways":        len(state.Gateways),
 				"peerings":        len(state.Peerings),
 				"floating_ips":    len(state.FloatingIPs),
+				"dns_records":     0,
+				"dns_zones":       0,
 			},
 			nodes: make([]nodeMetric, 0, len(state.Nodes)),
+		}
+		if state.DNS != nil {
+			st.counts["dns_records"] = len(state.DNS.Records)
+			st.counts["dns_zones"] = len(state.DNS.Zones)
+			if !state.DNS.LastSyncAt.IsZero() {
+				st.dnsLastSync = float64(state.DNS.LastSyncAt.Unix())
+			}
+			for _, rec := range state.DNS.Records {
+				if rec.Status == "pending" {
+					st.dnsPending++
+				}
+			}
+			for _, z := range state.DNS.Zones {
+				if z.Status == "error" {
+					st.dnsErrors++
+				}
+			}
 		}
 		for _, n := range state.Nodes {
 			inSync := 0.0
@@ -81,6 +100,15 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	for _, n := range st.nodes {
 		fmt.Fprintf(&b, "arca_fabric_node_in_sync{node=%q} %.0f\n", n.name, n.inSync)
 	}
+	fmt.Fprintf(&b, "# HELP arca_fabric_dns_last_sync_seconds Unix time of the last DNS outbox update.\n")
+	fmt.Fprintf(&b, "# TYPE arca_fabric_dns_last_sync_seconds gauge\n")
+	fmt.Fprintf(&b, "arca_fabric_dns_last_sync_seconds %.0f\n", st.dnsLastSync)
+	fmt.Fprintf(&b, "# HELP arca_fabric_dns_pending_records DNS records waiting for arca-dns convergence.\n")
+	fmt.Fprintf(&b, "# TYPE arca_fabric_dns_pending_records gauge\n")
+	fmt.Fprintf(&b, "arca_fabric_dns_pending_records %d\n", st.dnsPending)
+	fmt.Fprintf(&b, "# HELP arca_fabric_dns_zone_errors DNS zones whose last reconciliation failed.\n")
+	fmt.Fprintf(&b, "# TYPE arca_fabric_dns_zone_errors gauge\n")
+	fmt.Fprintf(&b, "arca_fabric_dns_zone_errors %d\n", st.dnsErrors)
 	s.metricsMu.Lock()
 	reqKeys := make([]string, 0, len(s.reqCounts))
 	for k := range s.reqCounts {
@@ -102,9 +130,12 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 type stateSnapshot struct {
-	revision int64
-	counts   map[string]int
-	nodes    []nodeMetric
+	revision    int64
+	counts      map[string]int
+	nodes       []nodeMetric
+	dnsLastSync float64
+	dnsPending  int
+	dnsErrors   int
 }
 
 type nodeMetric struct {

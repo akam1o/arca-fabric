@@ -12,14 +12,14 @@ See [v1.1.0 release notes](docs/release-v1.1.0.md) for the full scope and known 
 
 ## Capabilities
 
-`v1.0.0` is tagged. The repository implements all milestones through v1.0:
+`v1.1.0` is tagged. The repository implements all milestones through v1.1:
 
 - BGP EVPN Type 3 (IMET) remote-VTEP discovery and Type 2 MAC advertisement using FRR on the compute nodes. When enabled, the agent stops creating static VXLAN tunnels, creates/removes VPP VXLAN tunnels from learned VTEPs, advertises local tenant MACs through the Linux dummy/bridge helper, and installs/removes remote MACs in the VPP L2 FIB from FRR state.
 - `Gateway` resource attaching a VPC transit subnet to an `arca-router` inside interface; the agent installs the VPC VRF default route through the router.
 - `fabric-router-agent` runs on the `arca-router` VM, reads `/v1/router/desired`, renders the full router configuration, and applies it through `arca` candidate validation and commit (`restore configuration` + `commit check` + `commit`). It also keeps the inside Linux LCP interface IPv4 address synchronized with the Fabric gateway after gateway delete/recreate cycles (`--lcp-resync`, enabled by default).
 - VPC peering with bilateral approval (`pending` -> `active`), overlapping-CIDR rejection, explicit peering routes in the VPC main route table, and non-transitive forwarding across VPC VRFs.
 - Floating IPs (1:1 static NAT) applied by `fabric-router-agent` as VPP NAT44 static mappings on the arca-router outside interface.
-- Terraform provider `terraform-provider-arca` for VPCs, subnets, ports, security groups, route tables, peerings, and floating IPs.
+- Terraform provider `terraform-provider-arca` for VPCs, subnets, ports, security groups, route tables, peerings, floating IPs, and load balancers.
 - Node-independent CNI: a single NetworkAttachmentDefinition without a `node` field; `fabric-cni` resolves the Fabric node from `KUBERNETES_NODE_NAME` or the hostname using the controller's registered node hostnames.
 - Neutron-compatible API shim (`/v2.0/networks`, `/v2.0/subnets`, `/v2.0/ports`) translating network/subnet/port requests to Fabric VPC/subnet/port resources for an ML2 driver or integration tests.
 - Primary CNI lab: k3s on node3 with `--flannel-backend=none` and `fabric-cni` as the only CNI. Pods receive Fabric IPs, reach Pods on other clusters over Fabric EVPN, resolve Kubernetes Services through CoreDNS via the Service ClusterIP, and enforce Kubernetes NetworkPolicy through Fabric security groups.

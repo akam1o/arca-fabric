@@ -751,6 +751,104 @@ func (s *Service) DeletePeering(id string) error {
 	})
 }
 
+// --- load balancers ---
+
+func (s *Service) CreateLoadBalancer(req LoadBalancerRequest) (*model.LoadBalancer, error) {
+	if s.Principal.IsAgent() {
+		return nil, fmt.Errorf("%w: admin or tenant role required", ErrForbidden)
+	}
+	var out *model.LoadBalancer
+	err := s.Store.Update(func(st *model.State) error {
+		if s.Principal.IsTenant() {
+			if _, ok := st.VPCs[req.VPCID]; !ok || !s.canSeeTenant(st, vpcTenantID(st, req.VPCID)) {
+				return fmt.Errorf("%w: vpc %q", ErrNotFound, req.VPCID)
+			}
+		}
+		var err error
+		out, err = CreateLoadBalancer(st, req)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) ListLoadBalancers() ([]*model.LoadBalancer, error) {
+	if s.Principal.IsAgent() {
+		return nil, fmt.Errorf("%w: admin or tenant role required", ErrForbidden)
+	}
+	var out []*model.LoadBalancer
+	_ = s.Store.View(func(st *model.State) error {
+		out = make([]*model.LoadBalancer, 0, len(st.LoadBalancers))
+		for _, lb := range st.LoadBalancers {
+			if s.canSeeTenant(st, lb.TenantID) {
+				out = append(out, lb)
+			}
+		}
+		return nil
+	})
+	sortBy(out, func(a, b *model.LoadBalancer) bool { return a.ID < b.ID })
+	return out, nil
+}
+
+func (s *Service) GetLoadBalancer(id string) (*model.LoadBalancer, error) {
+	var out *model.LoadBalancer
+	err := s.Store.View(func(st *model.State) error {
+		lb, ok := st.LoadBalancers[id]
+		if !ok || !s.canSeeTenant(st, lb.TenantID) {
+			return fmt.Errorf("%w: load balancer %q", ErrNotFound, id)
+		}
+		out = lb
+		return nil
+	})
+	return out, err
+}
+
+func (s *Service) UpdateLoadBalancer(id string, req LoadBalancerRequest) (*model.LoadBalancer, error) {
+	if s.Principal.IsAgent() {
+		return nil, fmt.Errorf("%w: admin or tenant role required", ErrForbidden)
+	}
+	var out *model.LoadBalancer
+	err := s.Store.Update(func(st *model.State) error {
+		lb, ok := st.LoadBalancers[id]
+		if !ok || !s.canSeeTenant(st, lb.TenantID) {
+			return fmt.Errorf("%w: load balancer %q", ErrNotFound, id)
+		}
+		var err error
+		out, err = UpdateLoadBalancer(st, id, req)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) DeleteLoadBalancer(id string) error {
+	if s.Principal.IsAgent() {
+		return fmt.Errorf("%w: admin or tenant role required", ErrForbidden)
+	}
+	return s.Store.Update(func(st *model.State) error {
+		lb, ok := st.LoadBalancers[id]
+		if !ok || !s.canSeeTenant(st, lb.TenantID) {
+			return fmt.Errorf("%w: load balancer %q", ErrNotFound, id)
+		}
+		return DeleteLoadBalancer(st, id)
+	})
+}
+
+func (s *Service) LBStatus() (*model.LBState, error) {
+	if err := s.Principal.requireAdmin(); err != nil {
+		return nil, err
+	}
+	var out *model.LBState
+	err := s.Store.View(func(st *model.State) error {
+		if st.LB == nil {
+			out = &model.LBState{}
+			return nil
+		}
+		copied := *st.LB
+		out = &copied
+		return nil
+	})
+	return out, err
+}
+
 func (s *Service) DNSStatus() (*model.DNSState, error) {
 	if err := s.Principal.requireAdmin(); err != nil {
 		return nil, err

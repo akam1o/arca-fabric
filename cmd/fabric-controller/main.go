@@ -19,6 +19,7 @@ import (
 	"github.com/akam1o/arca-fabric/internal/controller"
 	"github.com/akam1o/arca-fabric/internal/ctrlurl"
 	"github.com/akam1o/arca-fabric/internal/dnsclient"
+	"github.com/akam1o/arca-fabric/internal/lbclient"
 	"github.com/akam1o/arca-fabric/internal/tlsutil"
 )
 
@@ -54,6 +55,11 @@ func main() {
 		dnsTLSCA        = flag.String("dns-tls-ca", os.Getenv("ARCA_DNS_TLS_CA"), "CA bundle for verifying arca-dns")
 		dnsTLSCert      = flag.String("dns-tls-cert", os.Getenv("ARCA_DNS_TLS_CERT"), "client certificate for arca-dns mTLS")
 		dnsTLSKey       = flag.String("dns-tls-key", os.Getenv("ARCA_DNS_TLS_KEY"), "client private key for arca-dns mTLS")
+		lbURL           = flag.String("lb-url", "", "arca-lb Controller REST API URL (empty disables load-balancer integration)")
+		lbInterval      = flag.Duration("lb-interval", 2*time.Second, "load-balancer outbox reconcile interval")
+		lbTLSCA         = flag.String("lb-tls-ca", os.Getenv("ARCA_LB_TLS_CA"), "CA bundle for verifying arca-lb")
+		lbTLSCert       = flag.String("lb-tls-cert", os.Getenv("ARCA_LB_TLS_CERT"), "client certificate for arca-lb mTLS")
+		lbTLSKey        = flag.String("lb-tls-key", os.Getenv("ARCA_LB_TLS_KEY"), "client private key for arca-lb mTLS")
 	)
 	flag.Parse()
 
@@ -110,11 +116,36 @@ func main() {
 		}
 		dnsReconciler = controller.NewDNSReconciler(store, dnsclient.New(*dnsURL, *dnsAPIKey, dnsHTTP), uint32(*dnsTTL))
 		dnsReconciler.Logf = log.Printf
-		api.OnMutation = dnsReconciler.Trigger
+	}
+	var lbReconciler *controller.LBReconciler
+	if *lbURL != "" {
+		lbTLS, err := tlsutil.ClientConfig(*lbTLSCA, *lbTLSCert, *lbTLSKey)
+		if err != nil {
+			log.Fatalf("lb tls config: %v", err)
+		}
+		lbHTTP := &http.Client{Timeout: 10 * time.Second}
+		if lbTLS != nil {
+			lbHTTP.Transport = &http.Transport{TLSClientConfig: lbTLS}
+		}
+		lbReconciler = controller.NewLBReconciler(store, lbclient.New(*lbURL, lbHTTP))
+		lbReconciler.Logf = log.Printf
+	}
+	if dnsReconciler != nil || lbReconciler != nil {
+		api.OnMutation = func() {
+			if dnsReconciler != nil {
+				dnsReconciler.Trigger()
+			}
+			if lbReconciler != nil {
+				lbReconciler.Trigger()
+			}
+		}
 	}
 	startDNS := func(ctx context.Context) {
 		if dnsReconciler != nil {
 			go dnsReconciler.Run(ctx, *dnsInterval)
+		}
+		if lbReconciler != nil {
+			go lbReconciler.Run(ctx, *lbInterval)
 		}
 	}
 	stateDesc := "state=" + *state

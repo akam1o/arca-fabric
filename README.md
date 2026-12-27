@@ -333,7 +333,7 @@ resource "arca_port" "vm" {
 }
 ```
 
-Resources: `arca_vpc`, `arca_subnet`, `arca_port`, `arca_security_group`, `arca_route_table`, `arca_peering`, `arca_floating_ip`. Terraform's reserved `id` attribute is represented by the resource argument `name`.
+Resources: `arca_vpc`, `arca_subnet`, `arca_port`, `arca_security_group`, `arca_route_table`, `arca_peering`, `arca_floating_ip`, `arca_load_balancer`. Terraform's reserved `id` attribute is represented by the resource argument `name`.
 
 ## Neutron-compatible API
 
@@ -370,6 +370,18 @@ fabricctl port create web --subnet sub-a --ip 10.40.1.10 --node node1 --dns-name
 fabricctl dns status
 ```
 
+### In-VPC load balancer integration (`arca-lb`)
+
+Load balancers allocate a VIP from a Fabric subnet through IPAM and map listeners/backends to arca-lb Controller v2 `VirtualIP` objects over its mTLS REST API. Backends reference Fabric ports; deleting a port removes it from the load balancer, and recreating a port with the same IP does not inherit the old backend identity. When the controller is started with `--lb-url https://<arca-lb-rest>:9444` (plus `--lb-tls-ca`/`--lb-tls-cert`/`--lb-tls-key`), it reconciles on mutations and periodically (`--lb-interval`). Outages leave VirtualIPs `pending` without rolling back Fabric ports, and health/readiness from arca-lb is surfaced through `GET /v1/lb/status` and Prometheus metrics.
+
+```bash
+fabricctl lb create web --vpc vpc-a --subnet sub-a \
+  --listener 80/TCP --backend web-1:1 --backend web-2:1 \
+  --hc-type tcp --hc-port 8080
+fabricctl lb list
+fabricctl lb status
+```
+
 For HTTPS/mTLS, start the controller with `--tls-cert`, `--tls-key`, and optionally `--tls-client-ca` to require client certificates. Clients accept `--tls-ca`, `--tls-cert`, `--tls-key` (or `FABRIC_TLS_CA`/`FABRIC_TLS_CERT`/`FABRIC_TLS_KEY`; `fabric-cni` also accepts `tlsCA`/`tlsCert`/`tlsKey` in its config). The controller `--follow` client accepts `--tls-ca`, `--tls-client-cert`, `--tls-client-key`.
 
 | Method | Path | Purpose |
@@ -380,6 +392,9 @@ For HTTPS/mTLS, start the controller with `--tls-cert`, `--tls-key`, and optiona
 | POST/GET | `/v1/credentials` | Create/list API credentials (admin only) |
 | POST, DELETE | `/v1/credentials/{id}/rotate`, `/v1/credentials/{id}` | Rotate/revoke credentials (admin only) |
 | GET | `/v1/dns/status` | Private DNS outbox/zone convergence status (admin only) |
+| POST/GET | `/v1/load-balancers` | Create/list in-VPC load balancers |
+| GET/PUT/DELETE | `/v1/load-balancers/{id}` | Get/update/delete a load balancer |
+| GET | `/v1/lb/status` | arca-lb VirtualIP convergence/health status (admin only) |
 | POST/GET | `/v1/nodes` | Register/list compute nodes |
 | GET | `/v1/nodes/{node}/desired` | Node-local desired state |
 | POST | `/v1/nodes/{node}/status` | Agent applied revision and status |

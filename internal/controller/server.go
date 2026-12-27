@@ -91,6 +91,13 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /v1/floating-ips", s.handleListFloatingIPs)
 	s.Mux.HandleFunc("DELETE /v1/floating-ips/{id}", s.handleDeleteFloatingIP)
 
+	s.Mux.HandleFunc("POST /v1/load-balancers", s.handleCreateLoadBalancer)
+	s.Mux.HandleFunc("GET /v1/load-balancers", s.handleListLoadBalancers)
+	s.Mux.HandleFunc("GET /v1/load-balancers/{id}", s.handleGetLoadBalancer)
+	s.Mux.HandleFunc("PUT /v1/load-balancers/{id}", s.handleUpdateLoadBalancer)
+	s.Mux.HandleFunc("DELETE /v1/load-balancers/{id}", s.handleDeleteLoadBalancer)
+	s.Mux.HandleFunc("GET /v1/lb/status", s.handleLBStatus)
+
 	s.Mux.HandleFunc("POST /v1/peerings", s.handleCreatePeering)
 	s.Mux.HandleFunc("GET /v1/peerings", s.handleListPeerings)
 	s.Mux.HandleFunc("POST /v1/peerings/{id}/accept", s.handleAcceptPeering)
@@ -702,6 +709,69 @@ func (s *Server) handleDeletePeering(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleCreateLoadBalancer(w http.ResponseWriter, r *http.Request) {
+	var req LoadBalancerRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := s.service(r).CreateLoadBalancer(req)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleListLoadBalancers(w http.ResponseWriter, r *http.Request) {
+	out, err := s.service(r).ListLoadBalancers()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleGetLoadBalancer(w http.ResponseWriter, r *http.Request) {
+	out, err := s.service(r).GetLoadBalancer(r.PathValue("id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleUpdateLoadBalancer(w http.ResponseWriter, r *http.Request) {
+	var req LoadBalancerRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := s.service(r).UpdateLoadBalancer(r.PathValue("id"), req)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDeleteLoadBalancer(w http.ResponseWriter, r *http.Request) {
+	if err := s.service(r).DeleteLoadBalancer(r.PathValue("id")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleLBStatus(w http.ResponseWriter, r *http.Request) {
+	out, err := s.service(r).LBStatus()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleRouterDesired(w http.ResponseWriter, r *http.Request) {

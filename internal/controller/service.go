@@ -327,6 +327,11 @@ func DeleteVPC(st *model.State, id string) error {
 			return fmt.Errorf("%w: vpc %q still has peering %q", ErrConflict, id, p.ID)
 		}
 	}
+	for _, lb := range st.LoadBalancers {
+		if lb.VPCID == id {
+			return fmt.Errorf("%w: vpc %q still has load balancer %q", ErrConflict, id, lb.ID)
+		}
+	}
 	for rtID, rt := range st.RouteTables {
 		if rt.VPCID == id {
 			delete(st.RouteTables, rtID)
@@ -348,6 +353,11 @@ func DeleteSubnet(st *model.State, id string) error {
 	for _, gw := range st.Gateways {
 		if gw.TransitSubnetID == id {
 			return fmt.Errorf("%w: subnet %q is the transit subnet of gateway %q", ErrConflict, id, gw.ID)
+		}
+	}
+	for _, lb := range st.LoadBalancers {
+		if lb.SubnetID == id {
+			return fmt.Errorf("%w: subnet %q is used by load balancer %q", ErrConflict, id, lb.ID)
 		}
 	}
 	delete(st.Subnets, id)
@@ -917,6 +927,21 @@ func DeletePort(st *model.State, id string) error {
 			return fmt.Errorf("%w: port %q is used by floating IP %q", ErrConflict, id, fip.ID)
 		}
 	}
+	// Remove deleted ports from load-balancer backend lists so a port
+	// recreated later with the same IP does not silently inherit the old
+	// backend identity.
+	for _, lb := range st.LoadBalancers {
+		if len(lb.Backends) == 0 {
+			continue
+		}
+		kept := lb.Backends[:0]
+		for _, b := range lb.Backends {
+			if b.PortID != id {
+				kept = append(kept, b)
+			}
+		}
+		lb.Backends = kept
+	}
 	delete(st.Ports, id)
 	return nil
 }
@@ -960,7 +985,14 @@ func chooseIP(st *model.State, subnet *model.Subnet, prefix netip.Prefix, reques
 			continue
 		}
 		a, _ := netip.ParseAddr(p.IP)
-		used[a] = p.ID
+		used[a] = "port " + p.ID
+	}
+	for _, lb := range st.LoadBalancers {
+		if lb.SubnetID != subnet.ID {
+			continue
+		}
+		a, _ := netip.ParseAddr(lb.VIP)
+		used[a] = "load balancer " + lb.ID
 	}
 	reserved := func(a netip.Addr) bool {
 		if a == prefix.Addr() || a == lastAddr(prefix) || a == gatewayFor(prefix) {
@@ -984,8 +1016,8 @@ func chooseIP(st *model.State, subnet *model.Subnet, prefix netip.Prefix, reques
 		if reserved(a) {
 			return netip.Addr{}, fmt.Errorf("%w: IP %s is reserved", ErrInvalid, a)
 		}
-		if p, ok := used[a]; ok {
-			return netip.Addr{}, fmt.Errorf("%w: IP %s is already assigned to port %q", ErrConflict, a, p)
+		if owner, ok := used[a]; ok {
+			return netip.Addr{}, fmt.Errorf("%w: IP %s is already assigned to %s", ErrConflict, a, owner)
 		}
 		return a, nil
 	}

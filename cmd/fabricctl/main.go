@@ -151,6 +151,8 @@ func run(c *client, resource, action string, args []string) error {
 		return runFloatingIP(c, action, args)
 	case "dns":
 		return runDNS(c, action, args)
+	case "lb", "load-balancer":
+		return runLB(c, action, args)
 	default:
 		return fmt.Errorf("unknown resource %q", resource)
 	}
@@ -558,6 +560,162 @@ func runTenant(c *client, action string, args []string) error {
 		return c.print(http.MethodDelete, "/v1/tenants/"+args[0], nil)
 	default:
 		return fmt.Errorf("unknown tenant action %q", action)
+	}
+}
+
+func parseLBFlags(action string, args []string, needID bool) (string, map[string]any, error) {
+	fs := flag.NewFlagSet("lb "+action, flag.ContinueOnError)
+	vpc := fs.String("vpc", "", "VPC id")
+	subnet := fs.String("subnet", "", "subnet id for VIP allocation")
+	vip := fs.String("vip", "", "specific VIP IPv4 address (optional)")
+	name := fs.String("name", "", "display name")
+	encap := fs.String("encap-type", "L3DSR", "encapsulation: L3DSR, GRE4, or NAT4")
+	dscp := fs.Int("dscp", 0, "DSCP override for L3DSR (0 uses default)")
+	clusterRef := fs.String("cluster-ref", "default", "arca-lb LBCluster name")
+	namespace := fs.String("namespace", "default", "arca-lb namespace")
+	var listeners, backends, sgs stringList
+	fs.Var(&listeners, "listener", "listener PORT/PROTO (repeatable, e.g. 80/TCP)")
+	fs.Var(&backends, "backend", "backend port id[:weight] (repeatable)")
+	fs.Var(&sgs, "sg", "security group id for VIP traffic (repeatable)")
+	hcType := fs.String("hc-type", "", "health check type: http, https, tcp, tls-hello, ping")
+	hcPort := fs.Int("hc-port", 0, "health check HTTP/TCP port")
+	hcPath := fs.String("hc-path", "/", "health check HTTP path")
+	hcMethod := fs.String("hc-method", "GET", "health check HTTP method")
+	hcInterval := fs.Int("hc-interval", 5, "health check interval seconds")
+	hcTimeout := fs.Int("hc-timeout", 3, "health check timeout seconds")
+	hcRise := fs.Int("hc-rise", 3, "health check rise count")
+	hcFall := fs.Int("hc-fall", 2, "health check fall count")
+	pos, err := parseFlexible(fs, args)
+	if err != nil {
+		return "", nil, err
+	}
+	id := ""
+	if needID {
+		if len(pos) != 1 {
+			return "", nil, fmt.Errorf("usage: fabricctl lb %s <id> ...", action)
+		}
+		id = pos[0]
+	} else if len(pos) > 1 {
+		return "", nil, fmt.Errorf("too many positional arguments")
+	} else if len(pos) == 1 {
+		id = pos[0]
+	}
+	body := map[string]any{}
+	if id != "" {
+		body["id"] = id
+	}
+	if *name != "" {
+		body["name"] = *name
+	}
+	if *vpc != "" {
+		body["vpc_id"] = *vpc
+	}
+	if *subnet != "" {
+		body["subnet_id"] = *subnet
+	}
+	if *vip != "" {
+		body["vip"] = *vip
+	}
+	if *encap != "" {
+		body["encap_type"] = *encap
+	}
+	if *dscp != 0 {
+		body["dscp"] = *dscp
+	}
+	if *clusterRef != "" {
+		body["cluster_ref"] = *clusterRef
+	}
+	if *namespace != "" {
+		body["namespace"] = *namespace
+	}
+	if len(listeners) > 0 {
+		ls := make([]map[string]any, 0, len(listeners))
+		for _, spec := range listeners {
+			parts := strings.SplitN(spec, "/", 2)
+			if len(parts) != 2 {
+				return "", nil, fmt.Errorf("invalid listener %q (want PORT/PROTO)", spec)
+			}
+			port, err := strconv.Atoi(parts[0])
+			if err != nil {
+				return "", nil, fmt.Errorf("invalid listener port %q", parts[0])
+			}
+			ls = append(ls, map[string]any{"port": port, "protocol": strings.ToUpper(parts[1])})
+		}
+		body["listeners"] = ls
+	}
+	if len(backends) > 0 {
+		bs := make([]map[string]any, 0, len(backends))
+		for _, spec := range backends {
+			parts := strings.SplitN(spec, ":", 2)
+			weight := 1
+			if len(parts) == 2 {
+				w, err := strconv.Atoi(parts[1])
+				if err != nil {
+					return "", nil, fmt.Errorf("invalid backend weight %q", parts[1])
+				}
+				weight = w
+			}
+			bs = append(bs, map[string]any{"port_id": parts[0], "weight": weight})
+		}
+		body["backends"] = bs
+	}
+	if len(sgs) > 0 {
+		body["security_group_ids"] = []string(sgs)
+	}
+	if *hcType != "" {
+		hc := map[string]any{
+			"type": *hcType, "interval_seconds": *hcInterval, "timeout_seconds": *hcTimeout,
+			"rise_count": *hcRise, "fall_count": *hcFall,
+		}
+		lower := strings.ToLower(*hcType)
+		if lower == "http" || lower == "https" {
+			hc["http_port"] = *hcPort
+			hc["http_path"] = *hcPath
+			hc["http_method"] = strings.ToUpper(*hcMethod)
+		} else if lower == "tcp" || lower == "tls-hello" {
+			hc["tcp_port"] = *hcPort
+		}
+		body["health_check"] = hc
+	}
+	return id, body, nil
+}
+
+func runLB(c *client, action string, args []string) error {
+	switch action {
+	case "status":
+		return c.print(http.MethodGet, "/v1/lb/status", nil)
+	case "list":
+		return c.print(http.MethodGet, "/v1/load-balancers", nil)
+	case "get":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl lb get <id>")
+		}
+		return c.print(http.MethodGet, "/v1/load-balancers/"+args[0], nil)
+	case "delete":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: fabricctl lb delete <id>")
+		}
+		return c.print(http.MethodDelete, "/v1/load-balancers/"+args[0], nil)
+	case "create":
+		_, body, err := parseLBFlags(action, args, true)
+		if err != nil {
+			return err
+		}
+		if body["vpc_id"] == nil || body["subnet_id"] == nil || body["listeners"] == nil {
+			return fmt.Errorf("usage: fabricctl lb create <id> --vpc <vpc> --subnet <subnet> --listener PORT/PROTO [--backend PORTID[:WEIGHT]]...")
+		}
+		return c.print(http.MethodPost, "/v1/load-balancers", body)
+	case "update":
+		id, body, err := parseLBFlags(action, args, true)
+		if err != nil {
+			return err
+		}
+		if body["listeners"] == nil {
+			return fmt.Errorf("usage: fabricctl lb update <id> --listener PORT/PROTO [--backend PORTID[:WEIGHT]]...")
+		}
+		return c.print(http.MethodPut, "/v1/load-balancers/"+id, body)
+	default:
+		return fmt.Errorf("unknown lb action %q", action)
 	}
 }
 

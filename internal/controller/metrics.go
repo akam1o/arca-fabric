@@ -31,8 +31,22 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 				"floating_ips":    len(state.FloatingIPs),
 				"dns_records":     0,
 				"dns_zones":       0,
+				"load_balancers":  len(state.LoadBalancers),
 			},
 			nodes: make([]nodeMetric, 0, len(state.Nodes)),
+		}
+		if state.LB != nil {
+			st.counts["lb_virtual_ips"] = len(state.LB.VirtualIPs)
+			for _, vip := range state.LB.VirtualIPs {
+				if vip.Status != "applied" {
+					st.lbPending++
+				} else if vip.TotalBackends > 0 && vip.HealthyBackends < vip.TotalBackends {
+					st.lbUnhealthy++
+				}
+			}
+			if !state.LB.LastSyncAt.IsZero() {
+				st.lbLastSync = float64(state.LB.LastSyncAt.Unix())
+			}
 		}
 		if state.DNS != nil {
 			st.counts["dns_records"] = len(state.DNS.Records)
@@ -109,6 +123,15 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "# HELP arca_fabric_dns_zone_errors DNS zones whose last reconciliation failed.\n")
 	fmt.Fprintf(&b, "# TYPE arca_fabric_dns_zone_errors gauge\n")
 	fmt.Fprintf(&b, "arca_fabric_dns_zone_errors %d\n", st.dnsErrors)
+	fmt.Fprintf(&b, "# HELP arca_fabric_lb_last_sync_seconds Unix time of the last load-balancer outbox update.\n")
+	fmt.Fprintf(&b, "# TYPE arca_fabric_lb_last_sync_seconds gauge\n")
+	fmt.Fprintf(&b, "arca_fabric_lb_last_sync_seconds %.0f\n", st.lbLastSync)
+	fmt.Fprintf(&b, "# HELP arca_fabric_lb_pending_vips VirtualIPs waiting for arca-lb convergence.\n")
+	fmt.Fprintf(&b, "# TYPE arca_fabric_lb_pending_vips gauge\n")
+	fmt.Fprintf(&b, "arca_fabric_lb_pending_vips %d\n", st.lbPending)
+	fmt.Fprintf(&b, "# HELP arca_fabric_lb_unhealthy_vips Applied VirtualIPs with unhealthy backends.\n")
+	fmt.Fprintf(&b, "# TYPE arca_fabric_lb_unhealthy_vips gauge\n")
+	fmt.Fprintf(&b, "arca_fabric_lb_unhealthy_vips %d\n", st.lbUnhealthy)
 	s.metricsMu.Lock()
 	reqKeys := make([]string, 0, len(s.reqCounts))
 	for k := range s.reqCounts {
@@ -136,6 +159,9 @@ type stateSnapshot struct {
 	dnsLastSync float64
 	dnsPending  int
 	dnsErrors   int
+	lbLastSync  float64
+	lbPending   int
+	lbUnhealthy int
 }
 
 type nodeMetric struct {

@@ -333,7 +333,7 @@ resource "arca_port" "vm" {
 }
 ```
 
-リソース: `arca_vpc`、`arca_subnet`、`arca_port`、`arca_security_group`、`arca_route_table`、`arca_peering`、`arca_floating_ip`。Terraform 予約語の `id` はリソース引数 `name` で指定します。
+リソース: `arca_vpc`、`arca_subnet`、`arca_port`、`arca_security_group`、`arca_route_table`、`arca_peering`、`arca_floating_ip`、`arca_load_balancer`。Terraform 予約語の `id` はリソース引数 `name` で指定します。
 
 ## Neutron 互換 API
 
@@ -370,6 +370,18 @@ fabricctl port create web --subnet sub-a --ip 10.40.1.10 --node node1 --dns-name
 fabricctl dns status
 ```
 
+### VPC 内ロードバランサー連携（`arca-lb`）
+
+ロードバランサーは Fabric Subnet の IPAM から VIP を割り当て、リスナーとバックエンドを arca-lb Controller v2 の mTLS REST API 経由で `VirtualIP` に変換します。バックエンドは Fabric Port を参照し、Port を削除するとロードバランサーから外れ、同じ IP で Port を再作成しても古いバックエンド同一性を引き継ぎません。コントローラを `--lb-url https://<arca-lb-rest>:9444`（と `--lb-tls-ca`／`--lb-tls-cert`／`--lb-tls-key`）で起動すると、変更時と定期（`--lb-interval`）に再同期します。障害中は VirtualIP を `pending` のままにし、Fabric Port をロールバックしません。arca-lb のヘルス状態は `GET /v1/lb/status` と Prometheus メトリクスで公開します。
+
+```bash
+fabricctl lb create web --vpc vpc-a --subnet sub-a \
+  --listener 80/TCP --backend web-1:1 --backend web-2:1 \
+  --hc-type tcp --hc-port 8080
+fabricctl lb list
+fabricctl lb status
+```
+
 HTTPS／mTLS は、コントローラに `--tls-cert`、`--tls-key`、必要ならクライアント証明書を要求する `--tls-client-ca` を指定して有効化します。クライアントは `--tls-ca`、`--tls-cert`、`--tls-key`（または `FABRIC_TLS_CA`／`FABRIC_TLS_CERT`／`FABRIC_TLS_KEY`、`fabric-cni` は設定ファイルの `tlsCA`／`tlsCert`／`tlsKey` も可）を受け付けます。コントローラの `--follow` クライアントは `--tls-ca`、`--tls-client-cert`、`--tls-client-key` を使用します。
 
 | Method | Path | 用途 |
@@ -380,6 +392,9 @@ HTTPS／mTLS は、コントローラに `--tls-cert`、`--tls-key`、必要な�
 | POST/GET | `/v1/credentials` | API 資格情報の作成・一覧（admin のみ） |
 | POST, DELETE | `/v1/credentials/{id}/rotate`, `/v1/credentials/{id}` | 資格情報のローテーション・失効（admin のみ） |
 | GET | `/v1/dns/status` | プライベート DNS のアウトボックス／ゾーン収束状態（admin のみ） |
+| POST/GET | `/v1/load-balancers` | VPC 内ロードバランサーの作成・一覧 |
+| GET/PUT/DELETE | `/v1/load-balancers/{id}` | ロードバランサーの取得・更新・削除 |
+| GET | `/v1/lb/status` | arca-lb VirtualIP の収束／ヘルス状態（admin のみ） |
 | POST/GET | `/v1/nodes` | Compute ノードの登録・一覧 |
 | GET | `/v1/nodes/{node}/desired` | ノードごとの目標状態 |
 | POST | `/v1/nodes/{node}/status` | エージェントの適用リビジョンと状態 |

@@ -238,6 +238,9 @@ func normalizeState(st *model.State) error {
 	if st.FloatingIPs == nil {
 		st.FloatingIPs = map[string]*model.FloatingIP{}
 	}
+	if st.LoadBalancers == nil {
+		st.LoadBalancers = map[string]*model.LoadBalancer{}
+	}
 	if st.NextVNI < model.FirstVNI {
 		st.NextVNI = model.FirstVNI
 	}
@@ -362,6 +365,36 @@ func (s *Store) ReplaceIfChanged(st *model.State) (bool, error) {
 // UpdateDNS applies a status/outbox update without advancing the desired-state
 // revision, so DNS convergence does not trigger agent reconciliation.
 func (s *Store) UpdateDNS(fn func(*model.State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clone, err := cloneState(s.state)
+	if err != nil {
+		return err
+	}
+	if err := fn(clone); err != nil {
+		return err
+	}
+	cur, err := json.Marshal(s.state)
+	if err != nil {
+		return err
+	}
+	next, err := json.Marshal(clone)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(cur, next) {
+		return nil
+	}
+	if err := s.persist(clone); err != nil {
+		return err
+	}
+	s.state = clone
+	return nil
+}
+
+// UpdateLB applies a load-balancer outbox/status update without advancing the
+// desired-state revision.
+func (s *Store) UpdateLB(fn func(*model.State) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clone, err := cloneState(s.state)
@@ -544,6 +577,9 @@ func cloneState(st *model.State) (*model.State, error) {
 	}
 	if out.FloatingIPs == nil {
 		out.FloatingIPs = map[string]*model.FloatingIP{}
+	}
+	if out.LoadBalancers == nil {
+		out.LoadBalancers = map[string]*model.LoadBalancer{}
 	}
 	return &out, nil
 }

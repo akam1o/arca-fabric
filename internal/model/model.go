@@ -30,8 +30,75 @@ type State struct {
 	Gateways       map[string]*Gateway       `json:"gateways"`
 	Peerings       map[string]*Peering       `json:"peerings"`
 	FloatingIPs    map[string]*FloatingIP    `json:"floating_ips"`
+	LoadBalancers  map[string]*LoadBalancer  `json:"load_balancers,omitempty"`
 	EVPN           *EVPNConfig               `json:"evpn,omitempty"`
 	DNS            *DNSState                 `json:"dns,omitempty"`
+	LB             *LBState                  `json:"lb,omitempty"`
+}
+
+// LoadBalancer is a VPC-internal L4 VIP with listeners and Fabric-port backends.
+type LoadBalancer struct {
+	ID               string         `json:"id"`
+	Name             string         `json:"name"`
+	TenantID         string         `json:"tenant_id"`
+	VPCID            string         `json:"vpc_id"`
+	SubnetID         string         `json:"subnet_id"`
+	VIP              string         `json:"vip"`
+	EncapType        string         `json:"encap_type,omitempty"`
+	DSCP             int            `json:"dscp,omitempty"`
+	ClusterRef       string         `json:"cluster_ref,omitempty"`
+	Namespace        string         `json:"namespace,omitempty"`
+	Listeners        []LBListener   `json:"listeners"`
+	Backends         []LBBackend    `json:"backends,omitempty"`
+	SecurityGroupIDs []string       `json:"security_group_ids,omitempty"`
+	HealthCheck      *LBHealthCheck `json:"health_check,omitempty"`
+	CreatedAt        time.Time      `json:"created_at"`
+}
+
+type LBListener struct {
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
+}
+
+type LBBackend struct {
+	PortID string `json:"port_id"`
+	Weight int    `json:"weight,omitempty"`
+}
+
+type LBHealthCheck struct {
+	Type            string `json:"type"`
+	IntervalSeconds int    `json:"interval_seconds,omitempty"`
+	TimeoutSeconds  int    `json:"timeout_seconds,omitempty"`
+	RiseCount       int    `json:"rise_count,omitempty"`
+	FallCount       int    `json:"fall_count,omitempty"`
+	HTTPPort        int    `json:"http_port,omitempty"`
+	HTTPPath        string `json:"http_path,omitempty"`
+	HTTPMethod      string `json:"http_method,omitempty"`
+	TCPPort         int    `json:"tcp_port,omitempty"`
+}
+
+type LBState struct {
+	VirtualIPs map[string]*LBVirtualIPState `json:"virtual_ips,omitempty"`
+	LastSyncAt time.Time                    `json:"last_sync_at,omitempty"`
+	LastError  string                       `json:"last_error,omitempty"`
+}
+
+type LBVirtualIPState struct {
+	Key             string    `json:"key"`
+	LoadBalancerID  string    `json:"load_balancer_id,omitempty"`
+	Namespace       string    `json:"namespace"`
+	Name            string    `json:"name"`
+	Address         string    `json:"address,omitempty"`
+	Port            int       `json:"port,omitempty"`
+	Protocol        string    `json:"protocol,omitempty"`
+	Backends        []string  `json:"backends,omitempty"`
+	Status          string    `json:"status"`
+	Message         string    `json:"message,omitempty"`
+	ResourceVersion string    `json:"resource_version,omitempty"`
+	Ready           bool      `json:"ready"`
+	HealthyBackends int       `json:"healthy_backends"`
+	TotalBackends   int       `json:"total_backends"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // DNSState is the controller-side outbox and status for arca-dns integration.
@@ -94,6 +161,7 @@ func NewState() *State {
 		Gateways:       map[string]*Gateway{},
 		Peerings:       map[string]*Peering{},
 		FloatingIPs:    map[string]*FloatingIP{},
+		LoadBalancers:  map[string]*LoadBalancer{},
 	}
 }
 

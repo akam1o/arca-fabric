@@ -6,9 +6,9 @@ arca-fabric is a self-hosted VPC control plane and VPP data plane for KVM virtua
 
 See [ROADMAP.md](ROADMAP.md) for the full plan.
 
-## Current status: v1.0.0
+## Current status: v1.1.0
 
-See [v1.0.0 release notes](docs/release-v1.0.0.md) for the full scope and known limitations. The proposed next milestone is in the [v1.1 roadmap](docs/roadmap-v1.1.md).
+See [v1.1.0 release notes](docs/release-v1.1.0.md) for the full scope and known limitations, and [v1.0.0 release notes](docs/release-v1.0.0.md) for the operations foundation. The v1.1 plan is in the [v1.1 roadmap](docs/roadmap-v1.1.md).
 
 ## Capabilities
 

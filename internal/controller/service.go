@@ -180,6 +180,10 @@ func CreateVPC(st *model.State, id, tenantID, name, cidr string) (*model.VPC, er
 }
 
 func CreateVPCWithDNS(st *model.State, id, tenantID, name, cidr, dnsZone, dnsReverseZone string) (*model.VPC, error) {
+	return CreateVPCWithDNSProvider(st, id, tenantID, name, cidr, dnsZone, dnsReverseZone, "")
+}
+
+func CreateVPCWithDNSProvider(st *model.State, id, tenantID, name, cidr, dnsZone, dnsReverseZone, dnsProvider string) (*model.VPC, error) {
 	if err := validateName("vpc", id); err != nil {
 		return nil, err
 	}
@@ -208,6 +212,15 @@ func CreateVPCWithDNS(st *model.State, id, tenantID, name, cidr, dnsZone, dnsRev
 	if err != nil {
 		return nil, err
 	}
+	dnsProvider = strings.ToLower(strings.TrimSpace(dnsProvider))
+	if dnsProvider != "" {
+		if !dnsLabelRE.MatchString(dnsProvider) && !strings.Contains(dnsProvider, "_") {
+			return nil, fmt.Errorf("%w: invalid dns_provider %q", ErrInvalid, dnsProvider)
+		}
+		if len(dnsProvider) > 63 {
+			return nil, fmt.Errorf("%w: dns_provider %q is too long", ErrInvalid, dnsProvider)
+		}
+	}
 	for _, existing := range st.VPCs {
 		if dnsZone != "" && existing.DNSZone == dnsZone {
 			return nil, fmt.Errorf("%w: DNS zone %s is already used by vpc %q", ErrConflict, dnsZone, existing.ID)
@@ -231,6 +244,7 @@ func CreateVPCWithDNS(st *model.State, id, tenantID, name, cidr, dnsZone, dnsRev
 		RouteTableID:   mainRT,
 		DNSZone:        dnsZone,
 		DNSReverseZone: dnsReverseZone,
+		DNSProvider:    dnsProvider,
 		CreatedAt:      now,
 	}
 	st.VPCs[id] = v

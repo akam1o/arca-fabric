@@ -111,6 +111,7 @@ type DNSState struct {
 
 type DNSRecordState struct {
 	Key       string    `json:"key"`
+	Provider  string    `json:"provider,omitempty"`
 	Zone      string    `json:"zone"`
 	Name      string    `json:"name"`
 	Type      string    `json:"type"`
@@ -125,6 +126,7 @@ type DNSRecordState struct {
 
 type DNSZoneState struct {
 	Zone       string    `json:"zone"`
+	Provider   string    `json:"provider,omitempty"`
 	VPCID      string    `json:"vpc_id,omitempty"`
 	Created    bool      `json:"created,omitempty"`
 	Status     string    `json:"status"`
@@ -206,6 +208,7 @@ type VPC struct {
 	RouteTableID   string    `json:"route_table_id"`
 	DNSZone        string    `json:"dns_zone,omitempty"`
 	DNSReverseZone string    `json:"dns_reverse_zone,omitempty"`
+	DNSProvider    string    `json:"dns_provider,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 

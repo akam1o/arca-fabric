@@ -361,7 +361,7 @@ fabricctl credential delete cred-a
 
 ### プライベート DNS 連携（`arca-dns`）
 
-VPC に `dns_zone` と `dns_reverse_zone`、Port に `dns_name` を設定できます。コントローラを `--dns-url <arca-dns URL>`（と `--dns-api-key` または `ARCA_DNS_API_KEY`）で起動すると、A／PTR レコードのアウトボックスを変更時と定期（`--dns-interval`、`--dns-ttl`）に `arca-dns` へ同期します。Fabric が作成したゾーンは VPC 削除時に削除し、既存ゾーンは保持して Fabric 管理レコードだけを削除します。`arca-dns` 停止中はレコードを `pending` のままにし、Port や転送をロールバックしません。状態は `GET /v1/dns/status` と `fabricctl dns status` で確認できます。
+VPC に `dns_zone`／`dns_reverse_zone`／`dns_provider`、Port に `dns_name` を設定できます。コントローラを `--dns-config <providers.json>`（または v1.1 の省略形 `--dns-url <arca-dns URL>`）で起動すると、A／PTR レコードのアウトボックスを変更時と定期（`--dns-interval`、`--dns-ttl`）に `arca-dns` または任意の Route 53／Cloudflare／Google Cloud DNS プロバイダへ同期します。Fabric が作成したゾーンは VPC 削除時に削除し、既存ゾーンは保持して Fabric 管理レコードだけを削除します。プロバイダ停止中はレコードを `pending` のままにし、Port や転送をロールバックしません。状態は `GET /v1/dns/status` と `fabricctl dns status` で確認できます。設定・対応能力・制限は [docs/dns-providers.ja.md](docs/dns-providers.ja.md) を参照してください。
 
 ```bash
 fabricctl vpc create vpc-a --tenant t1 --cidr 10.40.0.0/16 \

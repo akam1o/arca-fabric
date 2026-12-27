@@ -54,14 +54,29 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			if !state.DNS.LastSyncAt.IsZero() {
 				st.dnsLastSync = float64(state.DNS.LastSyncAt.Unix())
 			}
+			st.dnsProviderRecords = map[string]map[string]int{}
+			st.dnsProviderErrors = map[string]int{}
 			for _, rec := range state.DNS.Records {
 				if rec.Status == "pending" {
 					st.dnsPending++
 				}
+				prov := rec.Provider
+				if prov == "" {
+					prov = "default"
+				}
+				if st.dnsProviderRecords[prov] == nil {
+					st.dnsProviderRecords[prov] = map[string]int{}
+				}
+				st.dnsProviderRecords[prov][rec.Status]++
 			}
 			for _, z := range state.DNS.Zones {
 				if z.Status == "error" {
 					st.dnsErrors++
+					prov := z.Provider
+					if prov == "" {
+						prov = "default"
+					}
+					st.dnsProviderErrors[prov]++
 				}
 			}
 		}
@@ -123,6 +138,35 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "# HELP arca_fabric_dns_zone_errors DNS zones whose last reconciliation failed.\n")
 	fmt.Fprintf(&b, "# TYPE arca_fabric_dns_zone_errors gauge\n")
 	fmt.Fprintf(&b, "arca_fabric_dns_zone_errors %d\n", st.dnsErrors)
+	if len(st.dnsProviderRecords) > 0 || len(st.dnsProviderErrors) > 0 {
+		fmt.Fprintf(&b, "# HELP arca_fabric_dns_provider_records DNS records by provider and status.\n")
+		fmt.Fprintf(&b, "# TYPE arca_fabric_dns_provider_records gauge\n")
+		providers := make([]string, 0, len(st.dnsProviderRecords))
+		for p := range st.dnsProviderRecords {
+			providers = append(providers, p)
+		}
+		sort.Strings(providers)
+		for _, p := range providers {
+			statuses := make([]string, 0, len(st.dnsProviderRecords[p]))
+			for s := range st.dnsProviderRecords[p] {
+				statuses = append(statuses, s)
+			}
+			sort.Strings(statuses)
+			for _, s := range statuses {
+				fmt.Fprintf(&b, "arca_fabric_dns_provider_records{provider=%q,status=%q} %d\n", p, s, st.dnsProviderRecords[p][s])
+			}
+		}
+		fmt.Fprintf(&b, "# HELP arca_fabric_dns_provider_zone_errors DNS zone errors by provider.\n")
+		fmt.Fprintf(&b, "# TYPE arca_fabric_dns_provider_zone_errors gauge\n")
+		errProviders := make([]string, 0, len(st.dnsProviderErrors))
+		for p := range st.dnsProviderErrors {
+			errProviders = append(errProviders, p)
+		}
+		sort.Strings(errProviders)
+		for _, p := range errProviders {
+			fmt.Fprintf(&b, "arca_fabric_dns_provider_zone_errors{provider=%q} %d\n", p, st.dnsProviderErrors[p])
+		}
+	}
 	fmt.Fprintf(&b, "# HELP arca_fabric_lb_last_sync_seconds Unix time of the last load-balancer outbox update.\n")
 	fmt.Fprintf(&b, "# TYPE arca_fabric_lb_last_sync_seconds gauge\n")
 	fmt.Fprintf(&b, "arca_fabric_lb_last_sync_seconds %.0f\n", st.lbLastSync)
@@ -153,15 +197,17 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 type stateSnapshot struct {
-	revision    int64
-	counts      map[string]int
-	nodes       []nodeMetric
-	dnsLastSync float64
-	dnsPending  int
-	dnsErrors   int
-	lbLastSync  float64
-	lbPending   int
-	lbUnhealthy int
+	revision           int64
+	counts             map[string]int
+	nodes              []nodeMetric
+	dnsLastSync        float64
+	dnsPending         int
+	dnsErrors          int
+	dnsProviderRecords map[string]map[string]int
+	dnsProviderErrors  map[string]int
+	lbLastSync         float64
+	lbPending          int
+	lbUnhealthy        int
 }
 
 type nodeMetric struct {

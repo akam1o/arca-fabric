@@ -779,12 +779,13 @@ func runVPC(c *client, action string, args []string) error {
 		name := fs.String("name", "", "display name")
 		dnsZone := fs.String("dns-zone", "", "private DNS zone for the VPC (e.g. vpc-a.internal.)")
 		dnsReverse := fs.String("dns-reverse-zone", "", "reverse DNS zone for PTR records (e.g. 1.40.10.in-addr.arpa.)")
+		dnsProvider := fs.String("dns-provider", "", "configured DNS provider name (default: controller default)")
 		pos, err := parseFlexible(fs, args)
 		if err != nil {
 			return err
 		}
 		if len(pos) != 1 || *tenant == "" || *cidr == "" {
-			return fmt.Errorf("usage: fabricctl vpc create <id> --tenant <tenant> --cidr <cidr> [--name NAME] [--dns-zone ZONE] [--dns-reverse-zone ZONE]")
+			return fmt.Errorf("usage: fabricctl vpc create <id> --tenant <tenant> --cidr <cidr> [--name NAME] [--dns-zone ZONE] [--dns-reverse-zone ZONE] [--dns-provider NAME]")
 		}
 		body := map[string]any{"id": pos[0], "tenant_id": *tenant, "cidr": *cidr, "name": *name}
 		if *dnsZone != "" {
@@ -792,6 +793,9 @@ func runVPC(c *client, action string, args []string) error {
 		}
 		if *dnsReverse != "" {
 			body["dns_reverse_zone"] = *dnsReverse
+		}
+		if *dnsProvider != "" {
+			body["dns_provider"] = *dnsProvider
 		}
 		return c.print(http.MethodPost, "/v1/vpcs", body)
 	case "delete":

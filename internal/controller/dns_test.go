@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/akam1o/arca-fabric/internal/dnsclient"
+	"github.com/akam1o/arca-fabric/internal/dnsprovider"
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
@@ -238,7 +239,7 @@ func dnsTestSetup(t *testing.T) (*Store, *fakeDNSServer, *DNSReconciler) {
 	}
 	fake := newFakeDNSServer(t)
 	client := dnsclient.New(fake.srv.URL, "test-key", fake.srv.Client())
-	r := NewDNSReconciler(store, client, 60)
+	r := NewDNSReconciler(store, dnsprovider.NewArcaDNSProvider("arca-dns", client), 60)
 	return store, fake, r
 }
 
@@ -259,10 +260,10 @@ func TestDNSReconcileLifecycleAndOutage(t *testing.T) {
 		if st.Revision != revBefore {
 			t.Fatalf("DNS reconcile advanced desired revision %d -> %d", revBefore, st.Revision)
 		}
-		if st.DNS == nil || st.DNS.Zones["v1.internal."] == nil || st.DNS.Zones["v1.internal."].Status != "error" {
+		if st.DNS == nil || st.DNS.Zones["arca-dns|v1.internal."] == nil || st.DNS.Zones["arca-dns|v1.internal."].Status != "error" {
 			t.Fatalf("zone error status missing: %+v", st.DNS)
 		}
-		rec := st.DNS.Records["v1.internal.|web.v1.internal.|A"]
+		rec := st.DNS.Records["arca-dns|v1.internal.|web.v1.internal.|A"]
 		if rec == nil || rec.Status != "pending" || rec.Message == "" {
 			t.Fatalf("pending A record missing: %+v", st.DNS.Records)
 		}
@@ -296,10 +297,10 @@ func TestDNSReconcileLifecycleAndOutage(t *testing.T) {
 		t.Fatalf("unexpected PTR records: %+v", ptr)
 	}
 	_ = store.View(func(st *model.State) error {
-		if st.DNS.Zones["v1.internal."].Status != "applied" || st.DNS.LastError != "" {
+		if st.DNS.Zones["arca-dns|v1.internal."].Status != "applied" || st.DNS.LastError != "" {
 			t.Fatalf("zone not applied: %+v", st.DNS)
 		}
-		if st.DNS.Records["v1.internal.|web.v1.internal.|A"].Status != "applied" {
+		if st.DNS.Records["arca-dns|v1.internal.|web.v1.internal.|A"].Status != "applied" {
 			t.Fatalf("A record not applied: %+v", st.DNS.Records)
 		}
 		return nil

@@ -18,7 +18,7 @@ import (
 
 	"github.com/akam1o/arca-fabric/internal/controller"
 	"github.com/akam1o/arca-fabric/internal/ctrlurl"
-	"github.com/akam1o/arca-fabric/internal/dnsclient"
+	"github.com/akam1o/arca-fabric/internal/dnsprovider"
 	"github.com/akam1o/arca-fabric/internal/lbclient"
 	"github.com/akam1o/arca-fabric/internal/tlsutil"
 )
@@ -48,7 +48,8 @@ func main() {
 		tlsCA           = flag.String("tls-ca", "", "CA bundle for verifying the primary controller during --follow")
 		tlsClientCert   = flag.String("tls-client-cert", "", "client certificate for --follow")
 		tlsClientKey    = flag.String("tls-client-key", "", "client private key for --follow")
-		dnsURL          = flag.String("dns-url", "", "arca-dns controller API URL (empty disables DNS integration)")
+		dnsConfig       = flag.String("dns-config", "", "DNS provider configuration JSON file (enables DNS integration)")
+		dnsURL          = flag.String("dns-url", "", "arca-dns controller API URL shorthand (empty disables DNS integration unless --dns-config is set)")
 		dnsAPIKey       = flag.String("dns-api-key", os.Getenv("ARCA_DNS_API_KEY"), "arca-dns admin API key")
 		dnsInterval     = flag.Duration("dns-interval", 2*time.Second, "DNS outbox reconcile interval")
 		dnsTTL          = flag.Uint("dns-ttl", 60, "TTL for DNS records created from ports")
@@ -105,16 +106,29 @@ func main() {
 	api.DisableSharedToken = *disableShared
 	api.Audit = auditLog
 	var dnsReconciler *controller.DNSReconciler
-	if *dnsURL != "" {
-		dnsTLS, err := tlsutil.ClientConfig(*dnsTLSCA, *dnsTLSCert, *dnsTLSKey)
+	if *dnsConfig != "" || *dnsURL != "" {
+		var cfg *dnsprovider.ConfigFile
+		if *dnsConfig != "" {
+			cfg, err = dnsprovider.LoadConfig(*dnsConfig)
+			if err != nil {
+				log.Fatalf("dns config: %v", err)
+			}
+		} else {
+			cfg = &dnsprovider.ConfigFile{
+				DefaultProvider: "arca-dns",
+				Providers: []dnsprovider.ProviderConfig{{
+					Name: "arca-dns", Type: "arca-dns", URL: *dnsURL, APIKey: *dnsAPIKey,
+					TLSCAFile: *dnsTLSCA, TLSCertFile: *dnsTLSCert, TLSKeyFile: *dnsTLSKey,
+				}},
+			}
+		}
+		providers, defProvider, err := dnsprovider.BuildProviders(cfg)
 		if err != nil {
-			log.Fatalf("dns tls config: %v", err)
+			log.Fatalf("dns providers: %v", err)
 		}
-		dnsHTTP := &http.Client{Timeout: 10 * time.Second}
-		if dnsTLS != nil {
-			dnsHTTP.Transport = &http.Transport{TLSClientConfig: dnsTLS}
-		}
-		dnsReconciler = controller.NewDNSReconciler(store, dnsclient.New(*dnsURL, *dnsAPIKey, dnsHTTP), uint32(*dnsTTL))
+		api.DNSProviders = dnsprovider.CapabilitiesFor(providers)
+		api.DNSDefaultProvider = defProvider
+		dnsReconciler = controller.NewDNSReconcilerWithProviders(store, providers, defProvider, uint32(*dnsTTL))
 		dnsReconciler.Logf = log.Printf
 	}
 	var lbReconciler *controller.LBReconciler

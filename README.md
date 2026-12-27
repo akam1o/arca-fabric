@@ -361,7 +361,7 @@ Tenant credentials only see and mutate their own tenant's VPCs, subnets, ports, 
 
 ### Private DNS integration (`arca-dns`)
 
-VPCs may set `dns_zone` and `dns_reverse_zone`; ports may set `dns_name`. When the controller is started with `--dns-url <arca-dns URL>` (and `--dns-api-key` or `ARCA_DNS_API_KEY`), it reconciles an outbox of A/PTR records to `arca-dns`, triggered by mutations and periodically (`--dns-interval`, `--dns-ttl`). Fabric-created zones are removed when the VPC is deleted; pre-existing zones are preserved and only Fabric-managed records are removed. `arca-dns` outages leave records `pending` without rolling back ports or forwarding, and `GET /v1/dns/status` / `fabricctl dns status` expose the state.
+VPCs may set `dns_zone`, `dns_reverse_zone`, and `dns_provider`; ports may set `dns_name`. When the controller is started with `--dns-config <providers.json>` (or the v1.1 shorthand `--dns-url <arca-dns URL>`), it reconciles an outbox of A/PTR records to `arca-dns` or optional Route 53 / Cloudflare / Google Cloud DNS providers, triggered by mutations and periodically (`--dns-interval`, `--dns-ttl`). Fabric-created zones are removed when the VPC is deleted; pre-existing zones are preserved and only Fabric-managed records are removed. Provider outages leave records `pending` without rolling back ports or forwarding, and `GET /v1/dns/status` / `fabricctl dns status` expose provider-aware state. See [docs/dns-providers.md](docs/dns-providers.md) for provider configuration, capabilities, and limitations.
 
 ```bash
 fabricctl vpc create vpc-a --tenant t1 --cidr 10.40.0.0/16 \

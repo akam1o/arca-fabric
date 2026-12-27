@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 
+	"github.com/akam1o/arca-fabric/internal/dnsprovider"
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
@@ -10,8 +11,10 @@ import (
 // surface (including the Neutron shim) calls through this type so tenant and
 // agent scoping is enforced consistently, not just in individual handlers.
 type Service struct {
-	Store     *Store
-	Principal Principal
+	Store              *Store
+	Principal          Principal
+	DNSProviders       map[string]dnsprovider.Capabilities
+	DNSDefaultProvider string
 }
 
 func (s *Service) Update(fn func(*model.State) error) error {
@@ -244,6 +247,10 @@ func (s *Service) CreateVPC(id, tenantID, name, cidr string) (*model.VPC, error)
 }
 
 func (s *Service) CreateVPCWithDNS(id, tenantID, name, cidr, dnsZone, dnsReverseZone string) (*model.VPC, error) {
+	return s.CreateVPCWithDNSProvider(id, tenantID, name, cidr, dnsZone, dnsReverseZone, "")
+}
+
+func (s *Service) CreateVPCWithDNSProvider(id, tenantID, name, cidr, dnsZone, dnsReverseZone, provider string) (*model.VPC, error) {
 	if s.Principal.IsTenant() {
 		if tenantID == "" {
 			tenantID = s.Principal.TenantID
@@ -252,13 +259,27 @@ func (s *Service) CreateVPCWithDNS(id, tenantID, name, cidr, dnsZone, dnsReverse
 			return nil, err
 		}
 	}
+	if s.DNSProviders != nil {
+		if provider == "" {
+			provider = s.DNSDefaultProvider
+		}
+		caps, ok := s.DNSProviders[provider]
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown DNS provider %q", ErrInvalid, provider)
+		}
+		if dnsReverseZone != "" && !caps.PTR {
+			return nil, fmt.Errorf("%w: DNS provider %q does not support PTR/reverse zones", ErrInvalid, provider)
+		}
+	}
 	var out *model.VPC
+	_ = out
+	var vpc *model.VPC
 	err := s.Store.Update(func(st *model.State) error {
 		var err error
-		out, err = CreateVPCWithDNS(st, id, tenantID, name, cidr, dnsZone, dnsReverseZone)
+		vpc, err = CreateVPCWithDNSProvider(st, id, tenantID, name, cidr, dnsZone, dnsReverseZone, provider)
 		return err
 	})
-	return out, err
+	return vpc, err
 }
 
 func (s *Service) ListVPCs() ([]*model.VPC, error) {

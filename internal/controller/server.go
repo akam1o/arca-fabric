@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akam1o/arca-fabric/internal/dnsprovider"
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
@@ -20,6 +21,8 @@ type Server struct {
 	Mux                *http.ServeMux
 	Audit              *AuditLog
 	OnMutation         func()
+	DNSProviders       map[string]dnsprovider.Capabilities
+	DNSDefaultProvider string
 	metricsMu          sync.Mutex
 	reqCounts          map[string]int64
 }
@@ -160,7 +163,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) service(r *http.Request) *Service {
-	return &Service{Store: s.Store, Principal: principalFrom(r)}
+	return &Service{
+		Store: s.Store, Principal: principalFrom(r),
+		DNSProviders: s.DNSProviders, DNSDefaultProvider: s.DNSDefaultProvider,
+	}
 }
 
 type createNodeReq struct {
@@ -345,6 +351,7 @@ type createVPCReq struct {
 	CIDR           string `json:"cidr"`
 	DNSZone        string `json:"dns_zone,omitempty"`
 	DNSReverseZone string `json:"dns_reverse_zone,omitempty"`
+	DNSProvider    string `json:"dns_provider,omitempty"`
 }
 
 func (s *Server) handleCreateVPC(w http.ResponseWriter, r *http.Request) {
@@ -353,7 +360,7 @@ func (s *Server) handleCreateVPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out, err := s.service(r).CreateVPCWithDNS(req.ID, req.TenantID, req.Name, req.CIDR, req.DNSZone, req.DNSReverseZone)
+	out, err := s.service(r).CreateVPCWithDNSProvider(req.ID, req.TenantID, req.Name, req.CIDR, req.DNSZone, req.DNSReverseZone, req.DNSProvider)
 	if err != nil {
 		writeServiceError(w, err)
 		return

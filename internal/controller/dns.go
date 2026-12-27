@@ -2,17 +2,14 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/akam1o/arca-fabric/internal/dnsclient"
+	"github.com/akam1o/arca-fabric/internal/dnsprovider"
 	"github.com/akam1o/arca-fabric/internal/model"
 )
 
@@ -127,28 +124,40 @@ func normalizeDNSRecordName(zone, name string) string {
 }
 
 type dnsDesiredRecord struct {
-	Key    string
-	Zone   string
-	Name   string
-	Type   string
-	TTL    uint32
-	Value  string
-	PortID string
-	VPCID  string
+	Key      string
+	Provider string
+	Zone     string
+	Name     string
+	Type     string
+	TTL      uint32
+	Value    string
+	PortID   string
+	VPCID    string
 }
 
-func dnsRecordKey(zone, fqdn, typ string) string {
-	return zone + "|" + fqdn + "|" + typ
+func dnsZoneKey(provider, zone string) string {
+	return provider + "|" + zone
 }
 
-func desiredDNSRecords(st *model.State, ttl uint32) []dnsDesiredRecord {
+func dnsRecordKey(provider, zone, fqdn, typ string) string {
+	return provider + "|" + zone + "|" + fqdn + "|" + typ
+}
+
+func desiredDNSRecords(st *model.State, ttl uint32, defaultProvider string) []dnsDesiredRecord {
 	if ttl == 0 {
 		ttl = 60
+	}
+	if defaultProvider == "" {
+		defaultProvider = "arca-dns"
 	}
 	var out []dnsDesiredRecord
 	for _, v := range st.VPCs {
 		if v.DNSZone == "" {
 			continue
+		}
+		provider := v.DNSProvider
+		if provider == "" {
+			provider = defaultProvider
 		}
 		for _, p := range st.Ports {
 			if p.VPCID != v.ID || p.DNSName == "" {
@@ -159,15 +168,15 @@ func desiredDNSRecords(st *model.State, ttl uint32) []dnsDesiredRecord {
 				continue
 			}
 			out = append(out, dnsDesiredRecord{
-				Key: dnsRecordKey(v.DNSZone, fqdn, "A"), Zone: v.DNSZone, Name: fqdn,
-				Type: "A", TTL: ttl, Value: p.IP, PortID: p.ID, VPCID: v.ID,
+				Key: dnsRecordKey(provider, v.DNSZone, fqdn, "A"), Provider: provider,
+				Zone: v.DNSZone, Name: fqdn, Type: "A", TTL: ttl, Value: p.IP, PortID: p.ID, VPCID: v.ID,
 			})
 			if v.DNSReverseZone != "" {
 				ptr, err := PTRFQDN(p.IP, v.DNSReverseZone)
 				if err == nil && ptr != "" {
 					out = append(out, dnsDesiredRecord{
-						Key: dnsRecordKey(v.DNSReverseZone, ptr, "PTR"), Zone: v.DNSReverseZone, Name: ptr,
-						Type: "PTR", TTL: ttl, Value: fqdn, PortID: p.ID, VPCID: v.ID,
+						Key: dnsRecordKey(provider, v.DNSReverseZone, ptr, "PTR"), Provider: provider,
+						Zone: v.DNSReverseZone, Name: ptr, Type: "PTR", TTL: ttl, Value: fqdn, PortID: p.ID, VPCID: v.ID,
 					})
 				}
 			}
@@ -177,28 +186,60 @@ func desiredDNSRecords(st *model.State, ttl uint32) []dnsDesiredRecord {
 	return out
 }
 
-// DNSClient is the subset of arca-dns used by the controller reconciler.
-type DNSClient interface {
-	GetZone(ctx context.Context, zone string) (*dnsclient.Zone, error)
-	CreateZone(ctx context.Context, zone string, records []dnsclient.Record) (*dnsclient.Zone, error)
-	BulkRecords(ctx context.Context, zone, version string, create []dnsclient.Record, update []dnsclient.RecordUpdate, deleteIDs []string) (*dnsclient.Zone, error)
-	DeleteZone(ctx context.Context, zone, version string) error
-}
-
-// DNSReconciler reconciles Fabric DNS outbox state with arca-dns.
+// DNSReconciler reconciles Fabric DNS outbox state with one or more DNS providers.
 type DNSReconciler struct {
-	Store  *Store
-	Client DNSClient
-	TTL    uint32
-	Logf   func(format string, args ...any)
-	wake   chan struct{}
+	Store           *Store
+	Providers       map[string]dnsprovider.Provider
+	DefaultProvider string
+	TTL             uint32
+	Logf            func(format string, args ...any)
+	wake            chan struct{}
 }
 
-func NewDNSReconciler(store *Store, client DNSClient, ttl uint32) *DNSReconciler {
+// NewDNSReconciler creates a single-provider reconciler for backward
+// compatibility with the v1.1 arca-dns integration.
+func NewDNSReconciler(store *Store, provider dnsprovider.Provider, ttl uint32) *DNSReconciler {
+	name := "arca-dns"
+	if provider != nil && provider.Name() != "" {
+		name = provider.Name()
+	}
+	return NewDNSReconcilerWithProviders(store, map[string]dnsprovider.Provider{name: provider}, name, ttl)
+}
+
+func NewDNSReconcilerWithProviders(store *Store, providers map[string]dnsprovider.Provider, defaultProvider string, ttl uint32) *DNSReconciler {
 	if ttl == 0 {
 		ttl = 60
 	}
-	return &DNSReconciler{Store: store, Client: client, TTL: ttl, wake: make(chan struct{}, 1)}
+	if defaultProvider == "" {
+		if _, ok := providers["arca-dns"]; ok {
+			defaultProvider = "arca-dns"
+		} else {
+			for name := range providers {
+				if defaultProvider == "" || name < defaultProvider {
+					defaultProvider = name
+				}
+			}
+		}
+	}
+	return &DNSReconciler{Store: store, Providers: providers, DefaultProvider: defaultProvider, TTL: ttl, wake: make(chan struct{}, 1)}
+}
+
+func (r *DNSReconciler) defaultProvider() string {
+	if r.DefaultProvider != "" {
+		return r.DefaultProvider
+	}
+	if _, ok := r.Providers["arca-dns"]; ok {
+		return "arca-dns"
+	}
+	names := make([]string, 0, len(r.Providers))
+	for n := range r.Providers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		return names[0]
+	}
+	return "arca-dns"
 }
 
 func (r *DNSReconciler) logf(format string, args ...any) {
@@ -236,10 +277,11 @@ func (r *DNSReconciler) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func derivedDNSRecordID(rec dnsclient.Record) string {
-	identity := rec.Name + "\x00" + rec.Type + "\x00" + strconv.FormatUint(uint64(rec.TTL), 10) + "\x00" + rec.Value
-	sum := sha256.Sum256([]byte(identity))
-	return "r" + hex.EncodeToString(sum[:])[:16]
+func (r *DNSReconciler) effectiveProvider(provider string) string {
+	if provider == "" {
+		return r.defaultProvider()
+	}
+	return provider
 }
 
 func (r *DNSReconciler) Reconcile(ctx context.Context) error {
@@ -251,43 +293,62 @@ func (r *DNSReconciler) Reconcile(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	desired := desiredDNSRecords(snapshot, r.TTL)
+	def := r.defaultProvider()
+	desired := desiredDNSRecords(snapshot, r.TTL, def)
 	activeZones := map[string]bool{}
 	for _, v := range snapshot.VPCs {
+		provider := v.DNSProvider
+		if provider == "" {
+			provider = def
+		}
 		if v.DNSZone != "" {
-			activeZones[v.DNSZone] = true
+			activeZones[dnsZoneKey(provider, v.DNSZone)] = true
 		}
 		if v.DNSReverseZone != "" {
-			activeZones[v.DNSReverseZone] = true
+			activeZones[dnsZoneKey(provider, v.DNSReverseZone)] = true
 		}
 	}
 	byZone := map[string][]dnsDesiredRecord{}
 	zoneSet := map[string]bool{}
 	for _, d := range desired {
-		byZone[d.Zone] = append(byZone[d.Zone], d)
-		zoneSet[d.Zone] = true
+		zk := dnsZoneKey(d.Provider, d.Zone)
+		byZone[zk] = append(byZone[zk], d)
+		zoneSet[zk] = true
 	}
 	if snapshot.DNS != nil {
-		for zone := range snapshot.DNS.Zones {
-			zoneSet[zone] = true
+		for _, z := range snapshot.DNS.Zones {
+			zoneSet[dnsZoneKey(r.effectiveProvider(z.Provider), z.Zone)] = true
 		}
 		for _, rec := range snapshot.DNS.Records {
-			zoneSet[rec.Zone] = true
+			zoneSet[dnsZoneKey(r.effectiveProvider(rec.Provider), rec.Zone)] = true
 		}
 	}
 	if len(zoneSet) == 0 {
 		return nil
 	}
 	zones := make([]string, 0, len(zoneSet))
-	for zone := range zoneSet {
-		zones = append(zones, zone)
+	for zk := range zoneSet {
+		zones = append(zones, zk)
 	}
 	sort.Strings(zones)
 
 	var errs []string
-	for _, zone := range zones {
-		if err := r.reconcileZone(ctx, snapshot, zone, byZone[zone], activeZones[zone]); err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", zone, err))
+	for _, zk := range zones {
+		parts := strings.SplitN(zk, "|", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		providerName, zone := parts[0], parts[1]
+		provider := r.Providers[providerName]
+		var err error
+		if provider == nil {
+			err = fmt.Errorf("DNS provider %q is not configured", providerName)
+			_ = r.markZoneError(snapshot, providerName, zone, "", nil, byZone[zk], err)
+		} else {
+			err = r.reconcileZone(ctx, snapshot, provider, providerName, zone, byZone[zk], activeZones[zk])
+		}
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", zk, err))
 		}
 	}
 	lastErr := strings.Join(errs, "; ")
@@ -312,33 +373,51 @@ func (r *DNSReconciler) Reconcile(ctx context.Context) error {
 	return nil
 }
 
-func (r *DNSReconciler) zoneState(snapshot *model.State, zone string) *model.DNSZoneState {
+func (r *DNSReconciler) zoneState(snapshot *model.State, providerName, zone string) *model.DNSZoneState {
 	if snapshot.DNS == nil {
 		return nil
 	}
-	return snapshot.DNS.Zones[zone]
+	if z := snapshot.DNS.Zones[dnsZoneKey(providerName, zone)]; z != nil {
+		return z
+	}
+	if z := snapshot.DNS.Zones[zone]; z != nil && r.effectiveProvider(z.Provider) == providerName {
+		return z
+	}
+	return nil
 }
 
-func (r *DNSReconciler) staleRecords(snapshot *model.State, zone string, desiredKeys map[string]bool) []*model.DNSRecordState {
+func (r *DNSReconciler) staleRecords(snapshot *model.State, providerName, zone string, desiredKeys map[string]bool) []*model.DNSRecordState {
 	if snapshot.DNS == nil {
 		return nil
 	}
 	var out []*model.DNSRecordState
 	for key, rec := range snapshot.DNS.Records {
-		if rec.Zone == zone && !desiredKeys[key] {
-			out = append(out, rec)
+		if rec.Zone != zone || r.effectiveProvider(rec.Provider) != providerName {
+			continue
 		}
+		effKey := dnsRecordKey(providerName, rec.Zone, rec.Name, rec.Type)
+		if desiredKeys[effKey] {
+			continue
+		}
+		copied := *rec
+		if copied.Provider == "" {
+			copied.Provider = providerName
+		}
+		if copied.Key == "" || copied.Key == key {
+			copied.Key = effKey
+		}
+		out = append(out, &copied)
 	}
 	return out
 }
 
-func (r *DNSReconciler) reconcileZone(ctx context.Context, snapshot *model.State, zone string, desired []dnsDesiredRecord, wanted bool) error {
+func (r *DNSReconciler) reconcileZone(ctx context.Context, snapshot *model.State, provider dnsprovider.Provider, providerName, zone string, desired []dnsDesiredRecord, wanted bool) error {
 	desiredKeys := map[string]bool{}
 	for _, d := range desired {
 		desiredKeys[d.Key] = true
 	}
-	stale := r.staleRecords(snapshot, zone, desiredKeys)
-	prev := r.zoneState(snapshot, zone)
+	stale := r.staleRecords(snapshot, providerName, zone, desiredKeys)
+	prev := r.zoneState(snapshot, providerName, zone)
 	vpcID := ""
 	for _, d := range desired {
 		if vpcID == "" {
@@ -350,142 +429,130 @@ func (r *DNSReconciler) reconcileZone(ctx context.Context, snapshot *model.State
 	}
 	if vpcID == "" {
 		for _, v := range snapshot.VPCs {
-			if v.DNSZone == zone || v.DNSReverseZone == zone {
+			p := v.DNSProvider
+			if p == "" {
+				p = r.defaultProvider()
+			}
+			if p == providerName && (v.DNSZone == zone || v.DNSReverseZone == zone) {
 				vpcID = v.ID
 				break
 			}
 		}
 	}
-
 	if len(desired) == 0 && len(stale) == 0 && (prev == nil || !prev.Created) {
-		return r.markZoneRemoved(zone)
+		return r.markZoneRemoved(providerName, zone)
 	}
 
 	const maxAttempts = 4
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		current, err := r.Client.GetZone(ctx, zone)
-		if errors.Is(err, dnsclient.ErrNotFound) {
+		current, err := provider.GetZone(ctx, zone)
+		if errors.Is(err, dnsprovider.ErrNotFound) {
 			if len(desired) == 0 {
-				return r.markZoneRemoved(zone)
+				return r.markZoneRemoved(providerName, zone)
 			}
-			records := make([]dnsclient.Record, 0, len(desired))
+			if !provider.Capabilities().CreateZone {
+				err := fmt.Errorf("DNS zone %s does not exist and provider %s cannot create zones", zone, providerName)
+				return r.markZoneError(snapshot, providerName, zone, vpcID, prev, desired, err)
+			}
+			records := make([]dnsprovider.Record, 0, len(desired))
 			for _, d := range desired {
-				records = append(records, dnsclient.Record{Name: d.Name, Type: d.Type, TTL: d.TTL, Value: d.Value})
+				records = append(records, dnsprovider.Record{Name: d.Name, Type: d.Type, TTL: d.TTL, Value: d.Value})
 			}
-			if _, err := r.Client.CreateZone(ctx, zone, records); err != nil {
-				if errors.Is(err, dnsclient.ErrConflict) {
+			if err := provider.CreateZone(ctx, zone, records); err != nil {
+				if errors.Is(err, dnsprovider.ErrConflict) {
 					lastErr = err
 					continue
 				}
-				return r.markZoneError(snapshot, zone, vpcID, prev, desired, err)
+				return r.markZoneError(snapshot, providerName, zone, vpcID, prev, desired, err)
 			}
-			return r.markZoneSuccess(snapshot, zone, vpcID, prev, desired, true, wanted)
+			return r.markZoneSuccess(snapshot, providerName, zone, vpcID, prev, desired, true, wanted)
 		}
 		if err != nil {
-			return r.markZoneError(snapshot, zone, vpcID, prev, desired, err)
+			return r.markZoneError(snapshot, providerName, zone, vpcID, prev, desired, err)
 		}
 
 		if len(desired) == 0 && !wanted && prev != nil && prev.Created {
-			if err := r.Client.DeleteZone(ctx, zone, current.Version); err != nil && !errors.Is(err, dnsclient.ErrNotFound) {
-				if errors.Is(err, dnsclient.ErrConflict) {
+			if err := provider.DeleteZone(ctx, zone, current); err != nil && !errors.Is(err, dnsprovider.ErrNotFound) {
+				if errors.Is(err, dnsprovider.ErrConflict) {
 					lastErr = err
 					continue
 				}
-				return r.markZoneError(snapshot, zone, vpcID, prev, desired, err)
+				return r.markZoneError(snapshot, providerName, zone, vpcID, prev, desired, err)
 			}
-			return r.markZoneRemoved(zone)
+			return r.markZoneRemoved(providerName, zone)
 		}
 
-		existing := map[string]dnsclient.Record{}
+		existing := map[string]dnsprovider.Record{}
 		for _, rec := range current.Records {
-			if rec.ID == "" {
-				rec.ID = derivedDNSRecordID(rec)
-			}
-			fqdn := normalizeDNSRecordName(zone, rec.Name)
-			existing[fqdn+"|"+strings.ToUpper(rec.Type)] = rec
+			key := normalizeDNSRecordName(zone, rec.Name) + "|" + strings.ToUpper(rec.Type)
+			existing[key] = rec
 		}
-		var creates []dnsclient.Record
-		var updates []dnsclient.RecordUpdate
-		var deletes []string
+		var upserts []dnsprovider.Record
 		for _, d := range desired {
-			ex, ok := existing[d.Name+"|"+d.Type]
-			if !ok {
-				creates = append(creates, dnsclient.Record{Name: d.Name, Type: d.Type, TTL: d.TTL, Value: d.Value})
-				continue
-			}
-			if ex.Value != d.Value || ex.TTL != d.TTL {
-				updates = append(updates, dnsclient.RecordUpdate{ID: ex.ID, Name: d.Name, Type: d.Type, TTL: d.TTL, Value: d.Value})
+			key := normalizeDNSRecordName(zone, d.Name) + "|" + strings.ToUpper(d.Type)
+			ex, ok := existing[key]
+			if !ok || ex.Value != d.Value || ex.TTL != d.TTL {
+				upserts = append(upserts, dnsprovider.Record{Name: d.Name, Type: d.Type, TTL: d.TTL, Value: d.Value})
 			}
 		}
+		var removes []dnsprovider.Record
 		for _, old := range stale {
 			for _, rec := range current.Records {
 				if normalizeDNSRecordName(zone, rec.Name) != old.Name || !strings.EqualFold(rec.Type, old.Type) || rec.Value != old.Value {
 					continue
 				}
-				id := rec.ID
-				if id == "" {
-					id = derivedDNSRecordID(rec)
-				}
-				deletes = append(deletes, id)
+				removes = append(removes, dnsprovider.Record{ID: rec.ID, Name: rec.Name, Type: rec.Type, TTL: rec.TTL, Value: rec.Value})
 			}
 		}
-		deletes = uniqueStrings(deletes)
-		if len(creates) == 0 && len(updates) == 0 && len(deletes) == 0 {
-			return r.markZoneSuccess(snapshot, zone, vpcID, prev, desired, prev != nil && prev.Created, wanted)
+		if len(upserts) == 0 && len(removes) == 0 {
+			return r.markZoneSuccess(snapshot, providerName, zone, vpcID, prev, desired, prev != nil && prev.Created, wanted)
 		}
-		if _, err := r.Client.BulkRecords(ctx, zone, current.Version, creates, updates, deletes); err != nil {
-			if errors.Is(err, dnsclient.ErrConflict) {
+		if err := provider.ApplyRecords(ctx, zone, current, upserts, removes); err != nil {
+			if errors.Is(err, dnsprovider.ErrConflict) {
 				lastErr = err
 				continue
 			}
-			return r.markZoneError(snapshot, zone, vpcID, prev, desired, err)
+			return r.markZoneError(snapshot, providerName, zone, vpcID, prev, desired, err)
 		}
-		return r.markZoneSuccess(snapshot, zone, vpcID, prev, desired, prev != nil && prev.Created, wanted)
+		return r.markZoneSuccess(snapshot, providerName, zone, vpcID, prev, desired, prev != nil && prev.Created, wanted)
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("exceeded retries")
 	}
-	return r.markZoneError(snapshot, zone, vpcID, prev, desired, lastErr)
+	return r.markZoneError(snapshot, providerName, zone, vpcID, prev, desired, lastErr)
 }
 
-func uniqueStrings(in []string) []string {
-	if len(in) < 2 {
-		return in
-	}
-	seen := map[string]bool{}
-	out := in[:0]
-	for _, s := range in {
-		if !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func (r *DNSReconciler) markZoneSuccess(snapshot *model.State, zone, vpcID string, prev *model.DNSZoneState, desired []dnsDesiredRecord, created, wanted bool) error {
+func (r *DNSReconciler) markZoneSuccess(snapshot *model.State, providerName, zone, vpcID string, prev *model.DNSZoneState, desired []dnsDesiredRecord, created, wanted bool) error {
 	createdFlag := created || (prev != nil && prev.Created)
 	if len(desired) == 0 && !wanted {
-		return r.markZoneRemoved(zone)
+		return r.markZoneRemoved(providerName, zone)
 	}
-	// Skip state writes when the outbox already reflects the applied state.
 	if snapshot.DNS != nil {
-		zoneState := snapshot.DNS.Zones[zone]
+		zoneState := r.zoneState(snapshot, providerName, zone)
 		if zoneState != nil && zoneState.Status == "applied" && zoneState.Created == createdFlag && zoneState.Message == "" && zoneState.VPCID == vpcID {
 			matches := true
 			seen := map[string]bool{}
 			for _, d := range desired {
 				rec := snapshot.DNS.Records[d.Key]
-				if rec == nil || rec.Status != "applied" || rec.Value != d.Value || rec.TTL != d.TTL || rec.Name != d.Name || rec.Zone != d.Zone || rec.Type != d.Type {
+				if rec == nil {
+					// Legacy v1.1 record keyed without provider.
+					for _, cand := range snapshot.DNS.Records {
+						if r.effectiveProvider(cand.Provider) == providerName && cand.Zone == d.Zone && cand.Name == d.Name && strings.EqualFold(cand.Type, d.Type) {
+							rec = cand
+							break
+						}
+					}
+				}
+				if rec == nil || rec.Status != "applied" || rec.Value != d.Value || rec.TTL != d.TTL || rec.Name != d.Name || rec.Zone != d.Zone || !strings.EqualFold(rec.Type, d.Type) {
 					matches = false
 					break
 				}
-				seen[d.Key] = true
+				seen[dnsRecordKey(providerName, rec.Zone, rec.Name, rec.Type)] = true
 			}
 			if matches {
-				for key, rec := range snapshot.DNS.Records {
-					if rec.Zone == zone && !seen[key] {
+				for _, rec := range snapshot.DNS.Records {
+					if r.effectiveProvider(rec.Provider) == providerName && rec.Zone == zone && !seen[dnsRecordKey(providerName, rec.Zone, rec.Name, rec.Type)] {
 						matches = false
 						break
 					}
@@ -508,19 +575,24 @@ func (r *DNSReconciler) markZoneSuccess(snapshot *model.State, zone, vpcID strin
 			st.DNS.Zones = map[string]*model.DNSZoneState{}
 		}
 		for key, rec := range st.DNS.Records {
-			if rec.Zone == zone {
+			if rec.Zone == zone && r.effectiveProvider(rec.Provider) == providerName {
 				delete(st.DNS.Records, key)
 			}
 		}
 		for _, d := range desired {
 			st.DNS.Records[d.Key] = &model.DNSRecordState{
-				Key: d.Key, Zone: d.Zone, Name: d.Name, Type: d.Type, TTL: d.TTL,
+				Key: d.Key, Provider: providerName, Zone: d.Zone, Name: d.Name, Type: d.Type, TTL: d.TTL,
 				Value: d.Value, PortID: d.PortID, VPCID: d.VPCID,
 				Status: "applied", UpdatedAt: now,
 			}
 		}
-		st.DNS.Zones[zone] = &model.DNSZoneState{
-			Zone: zone, VPCID: vpcID, Created: createdFlag, Status: "applied", LastSyncAt: now,
+		for key, z := range st.DNS.Zones {
+			if z.Zone == zone && r.effectiveProvider(z.Provider) == providerName {
+				delete(st.DNS.Zones, key)
+			}
+		}
+		st.DNS.Zones[dnsZoneKey(providerName, zone)] = &model.DNSZoneState{
+			Zone: zone, Provider: providerName, VPCID: vpcID, Created: createdFlag, Status: "applied", LastSyncAt: now,
 		}
 		st.DNS.LastSyncAt = now
 		st.DNS.LastError = ""
@@ -528,7 +600,7 @@ func (r *DNSReconciler) markZoneSuccess(snapshot *model.State, zone, vpcID strin
 	})
 }
 
-func (r *DNSReconciler) markZoneError(snapshot *model.State, zone, vpcID string, prev *model.DNSZoneState, desired []dnsDesiredRecord, cause error) error {
+func (r *DNSReconciler) markZoneError(snapshot *model.State, providerName, zone, vpcID string, prev *model.DNSZoneState, desired []dnsDesiredRecord, cause error) error {
 	now := time.Now().UTC()
 	msg := cause.Error()
 	_ = r.Store.UpdateDNS(func(st *model.State) error {
@@ -542,15 +614,27 @@ func (r *DNSReconciler) markZoneError(snapshot *model.State, zone, vpcID string,
 			st.DNS.Zones = map[string]*model.DNSZoneState{}
 		}
 		for _, d := range desired {
+			for key, rec := range st.DNS.Records {
+				if rec.Zone == d.Zone && r.effectiveProvider(rec.Provider) == providerName &&
+					normalizeDNSRecordName(d.Zone, rec.Name) == normalizeDNSRecordName(d.Zone, d.Name) &&
+					strings.EqualFold(rec.Type, d.Type) {
+					delete(st.DNS.Records, key)
+				}
+			}
 			st.DNS.Records[d.Key] = &model.DNSRecordState{
-				Key: d.Key, Zone: d.Zone, Name: d.Name, Type: d.Type, TTL: d.TTL,
+				Key: d.Key, Provider: providerName, Zone: d.Zone, Name: d.Name, Type: d.Type, TTL: d.TTL,
 				Value: d.Value, PortID: d.PortID, VPCID: d.VPCID,
 				Status: "pending", Message: msg, UpdatedAt: now,
 			}
 		}
 		created := prev != nil && prev.Created
-		st.DNS.Zones[zone] = &model.DNSZoneState{
-			Zone: zone, VPCID: vpcID, Created: created, Status: "error", Message: msg,
+		for key, z := range st.DNS.Zones {
+			if z.Zone == zone && r.effectiveProvider(z.Provider) == providerName {
+				delete(st.DNS.Zones, key)
+			}
+		}
+		st.DNS.Zones[dnsZoneKey(providerName, zone)] = &model.DNSZoneState{
+			Zone: zone, Provider: providerName, VPCID: vpcID, Created: created, Status: "error", Message: msg,
 		}
 		st.DNS.LastSyncAt = now
 		st.DNS.LastError = msg
@@ -559,21 +643,23 @@ func (r *DNSReconciler) markZoneError(snapshot *model.State, zone, vpcID string,
 	return cause
 }
 
-func (r *DNSReconciler) markZoneRemoved(zone string) error {
+func (r *DNSReconciler) markZoneRemoved(providerName, zone string) error {
 	return r.Store.UpdateDNS(func(st *model.State) error {
 		if st.DNS == nil {
 			return nil
 		}
 		changed := false
 		for key, rec := range st.DNS.Records {
-			if rec.Zone == zone {
+			if rec.Zone == zone && r.effectiveProvider(rec.Provider) == providerName {
 				delete(st.DNS.Records, key)
 				changed = true
 			}
 		}
-		if _, ok := st.DNS.Zones[zone]; ok {
-			delete(st.DNS.Zones, zone)
-			changed = true
+		for key, z := range st.DNS.Zones {
+			if z.Zone == zone && r.effectiveProvider(z.Provider) == providerName {
+				delete(st.DNS.Zones, key)
+				changed = true
+			}
 		}
 		if changed {
 			st.DNS.LastSyncAt = time.Now().UTC()
